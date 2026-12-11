@@ -61,3 +61,7 @@ LOCAL_NODE_FIX.md
 
 .claude/skills
 pull-db.sh
+
+.ua
+docs/review/
+tests/review
