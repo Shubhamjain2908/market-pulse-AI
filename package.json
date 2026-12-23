@@ -86,7 +86,7 @@
     "tough-cookie": "^6.0.2",
     "unpdf": "^1.8.1",
     "yahoo-finance2": "^4.0.3",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
@@ -99,7 +99,7 @@
     "lint-staged": "^17.0.8",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2",
-    "vite": "^8.1.5",
+    "vite": "^8.1.7",
     "vitest": "^5.0.3"
   },
   "pnpm": {

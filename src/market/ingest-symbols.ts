@@ -1,17 +1,18 @@
 /**
  * Default symbol universe for daily quote ingest and technical enrichment:
- * watchlist + latest portfolio holdings + benchmark indices.
+ * watchlist + latest portfolio holdings + open paper trades + benchmark indices.
  */
 
 import type { Database as DatabaseType } from 'better-sqlite3';
 import { getMomentumUniverseSymbols, loadPortfolio, loadWatchlist } from '../config/loaders.js';
-import { getLatestHoldings } from '../db/index.js';
+import { getDistinctOpenPaperTradeSymbols, getLatestHoldings } from '../db/index.js';
 import { BENCHMARK_QUOTE_SYMBOLS, GLOBAL_MACRO_QUOTE_SYMBOLS } from './benchmarks.js';
 
 /**
  * Union of symbols from `config/watchlist.json`, all buckets in
- * `config/momentum-universe.json`, `config/portfolio.json` holdings, and the
- * latest `portfolio_holdings` DB snapshot — deduped, uppercased, sorted.
+ * `config/momentum-universe.json`, `config/portfolio.json` holdings, the
+ * latest `portfolio_holdings` DB snapshot, and OPEN `paper_trades` —
+ * deduped, uppercased, sorted.
  * Used by `mp ingest -s all` so fundamentals (and the rest of stage-1 ingest)
  * cover the same equity set without index/macro tickers.
  */
@@ -33,17 +34,21 @@ export function getIngestAllEquitySymbolsUnion(db: DatabaseType): string[] {
   for (const h of getLatestHoldings(db)) {
     set.add(h.symbol.toUpperCase());
   }
+  for (const s of getDistinctOpenPaperTradeSymbols(db)) {
+    set.add(s);
+  }
   return [...set].sort((a, b) => a.localeCompare(b));
 }
 
 /**
- * When `explicit` is omitted, merges watchlist symbols with all symbols from
- * the latest `portfolio_holdings` snapshot plus benchmark tickers. Requires
- * portfolio sync to have run first if you need holding symbols in the set.
+ * When `explicit` is omitted, merges watchlist symbols with holdings, OPEN
+ * paper-trade symbols, momentum universe, and benchmark tickers. OPEN paper
+ * symbols stay priced after leaving holdings so evaluate never freezes UNPRICED.
  */
 export function defaultIngestSymbolUniverse(db: DatabaseType, explicit?: string[]): string[] {
   const base = (explicit ?? loadWatchlist().symbols).map((s) => s.toUpperCase());
   const holdingSyms = getLatestHoldings(db).map((h) => h.symbol.toUpperCase());
+  const openPaperSyms = getDistinctOpenPaperTradeSymbols(db);
   let momentumSyms: string[] = [];
   try {
     momentumSyms = getMomentumUniverseSymbols();
@@ -54,6 +59,7 @@ export function defaultIngestSymbolUniverse(db: DatabaseType, explicit?: string[
     ...new Set([
       ...base,
       ...holdingSyms,
+      ...openPaperSyms,
       ...momentumSyms,
       ...BENCHMARK_QUOTE_SYMBOLS,
       ...GLOBAL_MACRO_QUOTE_SYMBOLS,

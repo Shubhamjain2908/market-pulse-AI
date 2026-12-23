@@ -4,7 +4,7 @@ packages:
 # Force patched transitive deps past audit CI (pnpm.audit --audit-level=high)
 overrides:
   esbuild: '>=0.28.1'
-  undici: '>=8.10.2'
+  undici: '>=8.12.2'
   fast-uri: '>=4.1.4'
   ip-address: '>=10.3.1'
   nanoid: '>=3.3.18'
@@ -16,3 +16,14 @@ overrides:
   '@modelcontextprotocol/sdk': '>=1.31.0'
   nodemailer: '>=10.0.6'
   proxy-addr: '>=2.0.8'
+  cross-spawn: '>=7.1.1'
+  ws: '>=8.23.0'
+  body-parser: '>=2.4.0'
+
+# cheerio@1.2 pins parse5^7 + domutils^3; patched majors break css-select
+# (adapter.isTag). Drop these ignores when cheerio ships compatible bumps.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-wp8c-jm64-5g84 # parse5 DoS (cheerio)
+    - GHSA-42h4-gpjh-8xhf # domutils removeSubsets DoS (cheerio)
+    - GHSA-67qx-9g9r-35qr # domutils getFeed multiply (cheerio)

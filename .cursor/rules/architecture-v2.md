@@ -41,7 +41,7 @@ Orchestration: `src/agents/daily-workflow.ts` (weekday path). Paper trade evalua
 
 | Stage | File | What it does |
 |---|---|---|
-| **Ingest** | `src/agents/daily-ingestor.ts` | Directly wires Yahoo/NSE/RSS/Screener ingestors for the fixed free tier; failures per capability are logged and do not abort the run. |
+| **Ingest** | `src/agents/daily-ingestor.ts` | Directly wires Yahoo/NSE/RSS/Screener ingestors for the fixed free tier; failures per capability are logged and do not abort the run. Default equity universe (`src/market/ingest-symbols.ts`) = watchlist ∪ latest holdings ∪ **OPEN `paper_trades`** ∪ momentum-universe ∪ benchmarks/macros — so sold names with open paper rows stay priced (avoids permanent `UNPRICED`). |
 | **Corporate actions** | `src/ingestors/corporate-actions.ts` | After ingest, before enrich: for symbols with OPEN `paper_trades`, pull Yahoo split events (`chart`, `events: 'split'` — same ratios as bonus-as-split). Last 5 IST calendar days → `corporate_actions` row + divide OPEN notionals (`entry_price`, `stop_loss`, `target`, `highest_close_since_entry`, `atr14_at_entry`); append one-time SPLIT audit to `trailing_stop_log.notes` per trade. Idempotent via `INSERT OR IGNORE` + `run().changes`. |
 | **Enrich** | `src/enrichers/technical.ts` + `momentum-signals.ts` | SMA20/50/200, EMA9/21, RSI14, ATR14, Volume Ratio, 52W High/Low%. Plus daily momentum factors: `mom_12_1_return`, `mom_relative_strength_ba`, `mom_volume_breakout_flag`. |
 | **Yahoo snapshot** | `src/ingestors/yahoo-snapshot-ingestor.ts` | After enrich: batched `quoteSummary` valuation fields → `fundamentals` (`source = yahoo_snapshot` on insert; `ON CONFLICT` updates valuation columns only, preserving screener-owned fields and existing `source`). Fail-open. Records `{ attempted, written, failed }` into `pipeline_runs.metadata`; query trailing window via `pnpm cli snapshot-health` (default 7 days). |
@@ -50,14 +50,14 @@ Orchestration: `src/agents/daily-workflow.ts` (weekday path). Paper trade evalua
 | **ETF iNAV** | `src/ingestors/inav-fetcher.ts` | After external signals, before regime: NSE `/api/etf` → `inav_snapshots` for symbols in `config/etf-exclusions.json`. Fail-open (warn + skip on NSE failure). |
 | **COMEX gold COT** | `src/cot/fetch-gold-cot.ts`, `scripts/cot-gold-fetch.ts` | Weekly CFTC `f_disagg.txt` → `cot_gold`; Sunday 07:45 IST cron + `pnpm cot:gold`. Regime briefing line when crowded long/short only. |
 | **Regime Classify** | `src/agents/regime-agent.ts` | 8 signals scored −2 to +2. 3-day persistence. CRISIS fires immediately. **Quorum:** refuses `regime_daily` write when any of five required inputs is null (Nifty vs SMA200, SMA200 slope, VIX, FII 20d, % above SMA200). Runs before all strategies. |
-| **Weekly cleanup** | `src/agents/weekly-cleanup.ts` | Sunday 07:30 IST: prune `briefings` &gt; 90d, `signals` &gt; 730d. Fail-open (logged; does not block rebalance). |
+| **Weekly cleanup** | `src/agents/weekly-cleanup.ts` | Sunday 07:30 IST: prune `briefings` &gt; 90d, `signals` &gt; 730d. Fail-open (logged; does not block rebalance). DB ~500MB is expected (signals+indexes dominate). Never purge `paper_trades` / `portfolio_analysis` / post-fix quote coverage. Optional later: `news` 90d; drop redundant `idx_signals_symbol`; VACUUM only after a large delete. |
 | **Screen** | `src/analysers/stock-screener.ts` | Loads `config/screens.json`. DSL screens via `engine.ts`; **`quality_garp`** and **`catalyst_entry`** use dedicated dispatchers (`getQualityGarpFundamentals` + **13 gates** including OPM stability, pledge shadow, and QDS; `runCatalystScreener`). Checks `regime_strategy_gate`. Writes passing symbols to `screens`. Gates 3/7/8/9 are **regime-aware** via `resolveGarpThresholds(regime)` in `quality-garp.ts`. |
 | **AI Thesis** | `src/agents/thesis-generator.ts` | Candidate pool: today's `screens` hits ∪ watchlist, minus holdings and OPEN `paper_trades`. Ranks by enriched signals + screen/alert matches; sends technicals, fundamentals, exact-symbol news, screens, and regime context to LLM. Untagged news and FII/DII are excluded from stock context and provenance; market-wide flows remain in Market Mood. Parallel via `p-limit` (`THESIS_CONCURRENCY`, default 3). |
 | **Concall fetch** | `src/ingestors/bse/concall-fetcher.ts` | After pledge, before enrich: fail-open pipeline stage `concall-fetch`. For holdings ∪ open paper trades ∪ watchlist, spawns Python subprocess `fetch-bse-concall.py` per symbol that uses `BseIndiaApi` to resolve scrip code and download the latest "Earnings Call Transcript" PDF from BSE. Extracts text via `unpdf`, inserts into `concall_transcripts`. Skips PDFs with <2000 chars (likely image-only). Gated by `CONCALL_ANALYSIS_ENABLED='1'` (code default `'0'`; production may override). Never throws — returns result counters. |
 | **Concall analysis** | `src/agents/concall-analyser.ts` | After thesis, before portfolio review: fail-open pipeline stage `concall-analysis` (skipped with `--skip-ai` or market-closure mode). For each unanalysed transcript with extracted text ≥2000 chars, calls LLM with `ConcallIntelSchema` zod-validation. Passes prior concall intel for delivery tracking. Uses `p-limit` with `THESIS_CONCURRENCY`, respects `src/llm/budget.ts`. Gated by `CONCALL_ANALYSIS_ENABLED='1'`. Never throws. |
 | **Portfolio review** | `src/agents/portfolio-sync.ts` + `portfolio-analyser.ts` | When AI is enabled and portfolio is not skipped: after thesis, optional Kite sync feeds `portfolio_holdings`. Analyser partitions **allocation instruments** (`etf-exclusions.json` → `model='none'` carry rows) vs **equity** (lite snapshot or full LLM with regime context + invested-book concentration). **Structural layer:** technical enrich writes Weinstein stage signals; `portfolio-structure.ts` + `portfolio-trigger.ts` format `quality_bias` / `timing_state` separately from `action`. Post-LLM guardrails: strategy rules, technical TRIM escalation, concentration TRIM (15% hard), universal QG deterioration (unknown → TRIM-only). Every row persists pre-guardrail `proposed_action`; `action` is authoritative, and differing values require `action_override_reason` rendered as a visible system override. Stale Kite snapshots → `STALE_HOLDINGS` placeholders. |
 | **Portfolio Evaluate** | `src/scripts/evaluate-trades.ts` | Runs SL/TP/time-stop on OPEN `paper_trades` (multi-bar walk vs `quotes`). `stop_type='trailing'` follows adaptive ATR trailing; `stop_type='fixed'` bypasses trailing math/logs and evaluates stops/targets at static levels. New bars only after the latest non-`STOPPED_OUT` `trailing_stop_log` row (exclusive `source_date` bound via `getSymbolBars`), so a raised persisted stop is not replayed against already-evaluated history. **Pricing State:** the 08:45 Decision Run expects the previous completed session; the 16:30 EOD Reconciliation Run and explicit CLI evaluations expect `lastOpenOnOrBefore(asOf)`. Available intermediate bars are processed, then a still-OPEN trade becomes `UNPRICED` when its latest NSE quote is older than the expected session. `pricing_status_as_of` and `last_quote_date` retain the audit facts. Fresh data restores `PRICED`; Trade Status remains `OPEN`, so dedup still blocks re-entry. The workflow records unpriced counts/symbols in evaluate metadata and adds a briefing warning. **Gap-down CB:** if `bar.open < 0.7 ×` prior NSE `close` (`getPrevClose`), skip stop-out and target for **that bar only**; structured `CIRCUIT BREAKER` log includes recent `corporate_actions` flag (`hasCorporateActionInRange`). **Gap-up CB:** if `bar.open > 1.3 ×` prior close, suppress `highest_close_since_entry` update for that bar (stop/target still run); mitigates fake highs after post-resolution gaps. Day-1 ATR latch snaps `sourceDate` via `nextOpenOnOrAfter` when it falls on a non-session day. |
-| **Briefing** | `src/briefing/composer.ts` | Records `briefing` / `started` first, then reads `getPipelineHealth` (latest status per required stage). Normal path: `renderBriefing()` → `juice()` for Gmail-safe inline CSS (600px table layout). Regime card + change banner; **FII/DII flow attribution**; **ETF iNAV pricing** block for held ETFs (`etf-pricing-card.ts`, WARN/NOTE thresholds). **Degraded path:** partial-pipeline banner listing failed required stages; screens / AI picks / portfolio / momentum omitted. **`brief --skip-ai`:** skips mood LLM; still shows persisted `theses` when present (`resolveAiPicksStatus` checks thesis count before skip flag). Delivered via Nodemailer → Gmail SMTP (`delivered_at` persisted only after ≥1 SMTP recipient accepted). |
+| **Briefing** | `src/briefing/composer.ts` | Records `briefing` / `started` first, then reads `getPipelineHealth` (latest status per required stage). Normal path: `renderBriefing()` → `juice()` for Gmail-safe inline CSS (600px table layout). Regime card + change banner; **FII/DII flow attribution**; **ETF iNAV pricing** block for held ETFs (`etf-pricing-card.ts`, WARN/NOTE thresholds); **HITL GTT tickets** (`gtt-suggest.ts`, AI_PICK + BULL + 20% sleeve — never auto-places). **Degraded path:** partial-pipeline banner listing failed required stages; screens / AI picks / portfolio / momentum omitted. **`brief --skip-ai`:** skips mood LLM; still shows persisted `theses` when present (`resolveAiPicksStatus` checks thesis count before skip flag). Delivered via Nodemailer → Gmail SMTP (`delivered_at` persisted only after ≥1 SMTP recipient accepted). |
 
 NOTE: Fundamentals refresh is operational via `pnpm fundamentals:refresh` (Python annual + screener + Yahoo snapshot; see §3.5).
 
@@ -156,7 +156,7 @@ exit_price = bar.open < stop_loss ? bar.open : stop_loss
 | PORTFOLIO_ADD | 22 | 9.1% | **−3.27%** | +1.02% | −3.70% |
 | momentum_mf | 10 | 40% | **−0.59%** | +2.16% | −2.42% |
 
-**Phase gate:** GTT execution is **gated observe mode** until all four gates in [`docs/gtt-activation-criteria.md`](../../docs/gtt-activation-criteria.md) pass sequentially (≥30 post-fix closed trades with `source_date >= 2026-05-14`, positive post-cost expectancy and profit factor >1.2 per signal type, clean qualitative audit, live `regime_daily = BULL_TRENDING` at activation). Pre-fix dedup baseline expectancy remains negative — not comparable to backtest.
+**Phase gate:** In-repo GTT auto-routing remains **observe-only**. HITL path: briefing tickets + optional Kite MCP `gtt` with per-order approval when gates in [`docs/gtt-activation-criteria.md`](../../docs/gtt-activation-criteria.md) pass per `signal_type`. As of 2026-12-23 Phase 0 audit, **`AI_PICK` alone** clears Gates 1+2 (n≥30, post-20bps >0, PF>1.2); `momentum_mf` does not. First sleeve ≤20% of book, BULL_TRENDING only; LTF 2026-07-13 blackout admission excluded from live sleeve.
 
 **Fix status and caveats (May 14):**
 - PORTFOLIO_ADD duplicate block (symbol with ≥1 OPEN paper trade) — **fixed (May 12)**.
@@ -333,6 +333,19 @@ Status: **v3 shipped (2026-07-06)** — `pnpm fundamentals:refresh` orchestrates
 
 **Hot-path indexes (migration `0021`):** `idx_signals_symbol_name_date`, `idx_fundamentals_asof`, `idx_fundamentals_source_symbol_asof`, `idx_news_symbol_published`, partial `idx_pt_open` on OPEN `paper_trades` (replaces `idx_paper_trades_status`).
 
+### SQLite retention matrix (no purge at ~500MB)
+
+| Class | Tables / objects | Policy |
+|---|---|---|
+| **Forever** | `paper_trades`, `trailing_stop_log`, `portfolio_analysis`, `theses`, `regime_daily` / gate tables | Never DELETE for space |
+| **Keep long** | `quotes` from ≥2025-04 | Needed for advice-review / post-fix replay |
+| **Already pruned** | `briefings` >90d, `signals` >730d | `runWeeklyCleanup` Sunday 07:30 IST |
+| **Later (~1GB)** | `news` | Add 90d DELETE in weekly-cleanup |
+| **Later (~1GB)** | `idx_signals_symbol` (~26MB) | Drop after EXPLAIN confirms covering index is enough |
+| **After large delete** | freelist | One-shot `VACUUM` only then (`freelist_count` was 0 at 2026-12 audit) |
+
+Do **not** VACUUM or mass-delete now. File size ~471–500MB with signals+indexes ~66% is expected.
+
 ---
 
 ## 6. Deployment & Infrastructure
@@ -398,13 +411,13 @@ Kite auto-login cron lives in `kite-auth-server.ts` (Playwright dynamic-import a
 **Observation items (do not build, just watch):**
 - Paper trade expectancy still negative on deduplicated baseline: AI_PICK −0.37%, PORTFOLIO_ADD −3.27%, momentum_mf −0.59%
 - All closed outcomes so far are pre-fix cohorts; evaluate quality only after post-fix trades complete
-- Overall expectancy still negative — GTT execution remains gated until 30+ post-fix closed trades confirm positive
+- GTT: AI_PICK post-fix cohort passes sample/expectancy gates; HITL sleeve only — no in-repo auto-routing
 - fundamentals table coverage remains uneven; Earnings Reversal and PEG/ROE-CAGR-heavy variants remain deferred until annual backfill widens. OPM stability gate is live on `quarterly_fundamentals` (fail-open on <4Q).
 
 **Deferred to v2:**
 - Expanding universe from ~150 to NSE 500
 - Backtest infrastructure (walk-forward, transaction cost model, survivorship bias handling)
-- GTT Execution Module (activates when expectancy > 0 over 30+ trades — not yet met)
+- GTT Execution Module (in-repo auto-routing still deferred; HITL tickets + MCP place shipped for AI_PICK sleeve)
 - Strategy backlog (6 unbuilt, prioritised): see strategy-backlog.md
 
 **Liquidity filter:** Deferred to v1.1. Stub slot exists in `momentum-ranker.ts` Step 2 with log line. Not yet implemented.
