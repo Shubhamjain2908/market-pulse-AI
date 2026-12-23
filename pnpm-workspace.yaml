@@ -19,5 +19,11 @@ overrides:
   cross-spawn: '>=7.1.1'
   ws: '>=8.23.0'
   body-parser: '>=2.4.0'
-  parse5: '>=8.1.1'
-  domutils: '>=4.1.0'
+
+# cheerio@1.2 pins parse5^7 + domutils^3; patched majors break css-select
+# (adapter.isTag). Drop these ignores when cheerio ships compatible bumps.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-wp8c-jm64-5g84 # parse5 DoS (cheerio)
+    - GHSA-42h4-gpjh-8xhf # domutils removeSubsets DoS (cheerio)
+    - GHSA-67qx-9g9r-35qr # domutils getFeed multiply (cheerio)
