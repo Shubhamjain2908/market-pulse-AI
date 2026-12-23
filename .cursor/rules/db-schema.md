@@ -137,9 +137,11 @@ CREATE TABLE signals (
   PRIMARY KEY (symbol, date, name)
 );
 CREATE INDEX idx_signals_date_name ON signals(date, name);
-CREATE INDEX idx_signals_symbol    ON signals(symbol);
+CREATE INDEX idx_signals_symbol    ON signals(symbol); -- optional drop candidate later (~26MB); prefer covering index below after EXPLAIN
 -- Hot-path covering index for getLatestSignalsMap* (migration 0021); preferred for symbol+name+date DESC lookups.
 CREATE INDEX idx_signals_symbol_name_date ON signals(symbol, name, date DESC);
+-- Retention: weekly-cleanup deletes signals >730d and briefings >90d. Forever: paper_trades / trailing_stop_log /
+-- portfolio_analysis / theses / regime tables. Parked: news 90d DELETE when DB ~1GB. See architecture-v2 retention matrix.
 CREATE TABLE screens (
   symbol            TEXT NOT NULL,
   date              TEXT NOT NULL,
