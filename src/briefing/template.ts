@@ -197,6 +197,8 @@ export interface BriefingData {
   signalPerformance?: SignalPerformance;
   /** Pre-rendered trailing-stop activity (inserted above regime / global cues). */
   trailingStopBlock?: string;
+  /** HITL experimental GTT tickets (AI_PICK sleeve; never auto-places). */
+  gttSuggestBlock?: string;
   /** Pre-rendered regime card + optional change banner (inserted above global cues). */
   regimeBlock?: string;
   /** Momentum screener block (rank monitor + decay alerts); between screener and watchlist. */
@@ -221,6 +223,7 @@ export function renderBriefing(data: BriefingData): string {
     ${renderMood(data.date, data.mood, data.moodNarrative, data.marketClosure)}
     ${renderSignalPerformance(data.signalPerformance)}
     ${data.trailingStopBlock ?? ''}
+    ${data.gttSuggestBlock ?? ''}
     ${renderPartialPipelineBanner(data.partialPipeline, data.failedStages)}
     ${data.regimeBlock ?? ''}
     ${renderGlobalCues(data.globalCues)}
@@ -1036,6 +1039,13 @@ function baseStyles(): string {
     .trailing-stop-table { font-size: 13px; margin-top: 6px; width: 100%; border-collapse: collapse; }
     .trailing-stop-table th,
     .trailing-stop-table td { padding: 6px 8px; border-bottom: 1px solid ${c.border}; text-align: left; }
+    .gtt-suggest-card {
+      border-left: 4px solid ${c.accent};
+      background: linear-gradient(180deg, #f7f9fc 0%, #ffffff 55%);
+    }
+    .gtt-suggest-table { font-size: 13px; margin-top: 6px; width: 100%; border-collapse: collapse; }
+    .gtt-suggest-table th,
+    .gtt-suggest-table td { padding: 6px 8px; border-bottom: 1px solid ${c.border}; text-align: left; }
     .trailing-badge {
       display: inline-block;
       padding: 2px 8px;

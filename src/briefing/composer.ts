@@ -55,6 +55,7 @@ import { lastOpenOnOrBefore, previousOpenTradingDay } from '../market/trading-da
 import type { ScreenDefinition } from '../types/domain.js';
 import { renderCotGoldMacroLine } from './cot-gold-line.js';
 import { renderEtfPricingBlock } from './etf-pricing-card.js';
+import { renderGttSuggestBriefingBlock } from './gtt-suggest.js';
 import { type MomentumRebalanceSummary, renderMomentumBriefingBlock } from './momentum-card.js';
 import type { PaperTradeRecordResult } from './paper-trade-writer.js';
 import { recordPaperTrades } from './paper-trade-writer.js';
@@ -284,6 +285,7 @@ export async function composeBriefing(
   );
 
   const trailingStopBlock = renderTrailingStopBriefingBlock(date, db) || undefined;
+  const gttSuggestBlock = renderGttSuggestBriefingBlock(date, db) || undefined;
 
   const momentumSummary: MomentumRebalanceSummary | undefined = partialPipeline
     ? undefined
@@ -435,6 +437,7 @@ export async function composeBriefing(
     theses: !partialPipeline && theses.length > 0 ? theses : undefined,
     aiPicksStatus,
     trailingStopBlock,
+    gttSuggestBlock,
     regimeBlock,
     momentumBlock,
     etfPricingBlock,
