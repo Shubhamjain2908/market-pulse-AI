@@ -4,7 +4,7 @@ packages:
 # Force patched transitive deps past audit CI (pnpm.audit --audit-level=high)
 overrides:
   esbuild: '>=0.28.1'
-  undici: '>=8.10.2'
+  undici: '>=8.12.2'
   fast-uri: '>=4.1.4'
   ip-address: '>=10.3.1'
   nanoid: '>=3.3.18'
@@ -16,3 +16,8 @@ overrides:
   '@modelcontextprotocol/sdk': '>=1.31.0'
   nodemailer: '>=10.0.6'
   proxy-addr: '>=2.0.8'
+  cross-spawn: '>=7.1.1'
+  ws: '>=8.23.0'
+  body-parser: '>=2.4.0'
+  parse5: '>=8.1.1'
+  domutils: '>=4.1.0'
