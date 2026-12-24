@@ -496,14 +496,15 @@ function escapeHtml(input: string): string {
 function main(): void {
   migrate();
   const port = readKiteAuthPort();
-  const autoLoginCron = startKiteAutoLoginCron();
+  const autoLoginCrons = startKiteAutoLoginCrons();
   const server = app.listen(port, () => {
     log.info(
       {
         port,
         databasePath: config.DATABASE_PATH,
         callbackPath: '/auth/callback',
-        autoLoginCron: autoLoginCron != null,
+        autoLoginCron: autoLoginCrons.length > 0,
+        autoLoginJobs: autoLoginCrons.length,
       },
       'kite auth server started',
     );
@@ -511,7 +512,7 @@ function main(): void {
 
   const shutdown = (signal: 'SIGINT' | 'SIGTERM') => {
     log.info({ signal }, 'shutting down kite auth server');
-    autoLoginCron?.stop();
+    for (const job of autoLoginCrons) job.stop();
     server.close(() => {
       closeDb();
       process.exit(0);
@@ -532,38 +533,46 @@ function kiteAutoLoginConfigured(): boolean {
   );
 }
 
-function startKiteAutoLoginCron(): Cron | undefined {
+function startKiteAutoLoginCrons(): Cron[] {
   if (!kiteAutoLoginConfigured()) {
     log.info('kite auto-login cron not armed — missing KITE_USER_ID/PASSWORD/TOTP_SECRET');
-    return undefined;
+    return [];
   }
-  const job = new Cron(
-    '10 6 * * 1-5',
-    { timezone: MARKET_TIMEZONE, protect: true },
-    () => void runScheduledKiteAutoLogin(),
+  // Morning: token dies ~06:00 IST; 06:10 login + 10m buffer before 06:20 Decision Run.
+  // Evening: re-login at 16:20 so EOD 16:30 still has a live session if mid-day
+  // generateSession (e.g. another client on the same api_key) invalidated the morning token.
+  const schedules: Array<{ expr: string; tag: string }> = [
+    { expr: '10 6 * * 1-5', tag: 'weekday-0610' },
+    { expr: '20 16 * * 1-5', tag: 'weekday-1620' },
+  ];
+  const jobs = schedules.map(
+    ({ expr, tag }) =>
+      new Cron(
+        expr,
+        { timezone: MARKET_TIMEZONE, protect: true },
+        () => void runScheduledKiteAutoLogin(tag),
+      ),
   );
-  // Kite tokens expire at ~06:00 IST daily; login at 06:10 gives the
-  // 06:15 Decision Run a fresh token while staying off-peak.
-  log.info({ timezone: MARKET_TIMEZONE, schedule: '10 6 * * 1-5' }, 'kite auto-login cron armed');
-  return job;
+  log.info(
+    { timezone: MARKET_TIMEZONE, schedules: schedules.map((s) => s.expr) },
+    'kite auto-login cron armed',
+  );
+  return jobs;
 }
 
-async function runScheduledKiteAutoLogin(): Promise<void> {
+async function runScheduledKiteAutoLogin(tag: string): Promise<void> {
   const t0 = Date.now();
-  log.info({ tag: 'weekday-0610', health: 'started' }, 'kite auto-login started');
+  log.info({ tag, health: 'started' }, 'kite auto-login started');
   try {
     // Playwright loads only at trigger, not Express boot
     const { runKiteAutoLogin } = await import('./kite-auto-login.js');
     const result = await runKiteAutoLogin();
     log.info(
-      { tag: 'weekday-0610', health: 'ok', durationMs: Date.now() - t0, userId: result.userId },
+      { tag, health: 'ok', durationMs: Date.now() - t0, userId: result.userId },
       'kite auto-login finished',
     );
   } catch (err) {
-    log.error(
-      { tag: 'weekday-0610', health: 'error', durationMs: Date.now() - t0, err },
-      'kite auto-login failed',
-    );
+    log.error({ tag, health: 'error', durationMs: Date.now() - t0, err }, 'kite auto-login failed');
   } finally {
     closeDb();
   }
