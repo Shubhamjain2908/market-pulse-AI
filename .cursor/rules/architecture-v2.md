@@ -4,7 +4,7 @@
 ## 1. Core Stack & Philosophy
 **Runtime:** Node.js 22 + TypeScript (ESM), `better-sqlite3`, `croner`, PM2 for process management
 
-**Broker:** Zerodha Kite Connect API — portfolio sync, GTT orders (manual trigger only). Daily OAuth token expires ~6 AM IST. **Auto-refresh:** Playwright + TOTP at **08:30 IST Mon–Fri** on the Oracle VM (PM2 `kite-auth` cron) when redirect URL is colocated with the auth server. **Manual fallback:** `pnpm kite-login` or `https://[duckdns]/auth/kite` before the **08:45** pipeline if auto-login fails.
+**Broker:** Zerodha Kite Connect API — portfolio sync, GTT orders (manual trigger only). Daily OAuth token expires ~6 AM IST. **Auto-refresh:** Playwright + TOTP at **06:10** and **16:20 IST Mon–Fri** on the Oracle VM (PM2 `kite-auth`) when redirect URL is colocated with the auth server (10m buffer before Decision 06:20 / EOD 16:30). **Manual fallback:** `pnpm kite-login` or `https://[duckdns]/auth/kite` if auto-login fails.
 
 **LLM:** Currently DeepSeek-V3 via OpenAI-compatible SDK (`baseURL: https://api.deepseek.com`). Provider abstraction in `src/llm/provider.ts` — switchable via `LLM_PROVIDER` env var (`anthropic` | `deepseek` | `gemini` | `openai`). All LLM calls go through `generateJson()` with Zod schema validation + 1 retry on parse failure.
 
@@ -13,7 +13,7 @@
 **Deployment:** Oracle Cloud Always Free VM (`VM.Standard.E2.1.Micro`, 1 OCPU, ap-hyderabad-1). SQLite file on persistent disk. Nginx reverse proxy for Kite auth endpoint. DuckDNS free subdomain for HTTPS.
 
 **Pipeline schedule:**
-- `8:30 AM IST Mon–Fri` — Kite OAuth auto-login (PM2 `kite-auth`; fail-open — logs only, pipeline still runs at 08:45)
+- `6:10 AM` + `4:20 PM IST Mon–Fri` — Kite OAuth auto-login (PM2 `kite-auth`; fail-open — logs only; Decision 06:20 / EOD 16:30 still run)
 - `8:45 AM IST Mon–Fri` — Decision Run: full daily pipeline; may generate analysis and admit paper trades
 - `4:30 PM IST Mon–Fri` — EOD Reconciliation Run: refresh non-AI data, regime/screens, and existing-trade evaluation; `skipAi=true`, `admitNewPaperTrades=false`
 - `8:00 AM IST Sunday` — momentum rebalance job
@@ -56,7 +56,7 @@ Orchestration: `src/agents/daily-workflow.ts` (weekday path). Paper trade evalua
 | **Concall fetch** | `src/ingestors/bse/concall-fetcher.ts` | After pledge, before enrich: fail-open pipeline stage `concall-fetch`. For holdings ∪ open paper trades ∪ watchlist, spawns Python subprocess `fetch-bse-concall.py` per symbol that uses `BseIndiaApi` to resolve scrip code and download the latest "Earnings Call Transcript" PDF from BSE. Extracts text via `unpdf`, inserts into `concall_transcripts`. Skips PDFs with <2000 chars (likely image-only). Gated by `CONCALL_ANALYSIS_ENABLED='1'` (code default `'0'`; production may override). Never throws — returns result counters. |
 | **Concall analysis** | `src/agents/concall-analyser.ts` | After thesis, before portfolio review: fail-open pipeline stage `concall-analysis` (skipped with `--skip-ai` or market-closure mode). For each unanalysed transcript with extracted text ≥2000 chars, calls LLM with `ConcallIntelSchema` zod-validation. Passes prior concall intel for delivery tracking. Uses `p-limit` with `THESIS_CONCURRENCY`, respects `src/llm/budget.ts`. Gated by `CONCALL_ANALYSIS_ENABLED='1'`. Never throws. |
 | **Portfolio review** | `src/agents/portfolio-sync.ts` + `portfolio-analyser.ts` | When AI is enabled and portfolio is not skipped: after thesis, optional Kite sync feeds `portfolio_holdings`. Analyser partitions **allocation instruments** (`etf-exclusions.json` → `model='none'` carry rows) vs **equity** (lite snapshot or full LLM with regime context + invested-book concentration). **Structural layer:** technical enrich writes Weinstein stage signals; `portfolio-structure.ts` + `portfolio-trigger.ts` format `quality_bias` / `timing_state` separately from `action`. Post-LLM guardrails: strategy rules, technical TRIM escalation, concentration TRIM (15% hard), universal QG deterioration (unknown → TRIM-only). Every row persists pre-guardrail `proposed_action`; `action` is authoritative, and differing values require `action_override_reason` rendered as a visible system override. Stale Kite snapshots → `STALE_HOLDINGS` placeholders. |
-| **Portfolio Evaluate** | `src/scripts/evaluate-trades.ts` | Runs SL/TP/time-stop on OPEN `paper_trades` (multi-bar walk vs `quotes`). `stop_type='trailing'` follows adaptive ATR trailing; `stop_type='fixed'` bypasses trailing math/logs and evaluates stops/targets at static levels. New bars only after the latest non-`STOPPED_OUT` `trailing_stop_log` row (exclusive `source_date` bound via `getSymbolBars`), so a raised persisted stop is not replayed against already-evaluated history. **Pricing State:** the 08:45 Decision Run expects the previous completed session; the 16:30 EOD Reconciliation Run and explicit CLI evaluations expect `lastOpenOnOrBefore(asOf)`. Available intermediate bars are processed, then a still-OPEN trade becomes `UNPRICED` when its latest NSE quote is older than the expected session. `pricing_status_as_of` and `last_quote_date` retain the audit facts. Fresh data restores `PRICED`; Trade Status remains `OPEN`, so dedup still blocks re-entry. The workflow records unpriced counts/symbols in evaluate metadata and adds a briefing warning. **Gap-down CB:** if `bar.open < 0.7 ×` prior NSE `close` (`getPrevClose`), skip stop-out and target for **that bar only**; structured `CIRCUIT BREAKER` log includes recent `corporate_actions` flag (`hasCorporateActionInRange`). **Gap-up CB:** if `bar.open > 1.3 ×` prior close, suppress `highest_close_since_entry` update for that bar (stop/target still run); mitigates fake highs after post-resolution gaps. Day-1 ATR latch snaps `sourceDate` via `nextOpenOnOrAfter` when it falls on a non-session day. |
+| **Portfolio Evaluate** | `src/scripts/evaluate-trades.ts` | Runs SL/TP/time-stop on OPEN `paper_trades` (multi-bar walk vs `quotes`). `stop_type='trailing'` follows adaptive ATR trailing; `stop_type='fixed'` bypasses trailing math/logs and evaluates stops/targets at static levels. New bars only after the latest non-`STOPPED_OUT` `trailing_stop_log` row (exclusive `source_date` bound via `getSymbolBars`), so a raised persisted stop is not replayed against already-evaluated history. **Pricing State:** the 06:20 Decision Run expects the previous completed session; the 16:30 EOD Reconciliation Run and explicit CLI evaluations expect `lastOpenOnOrBefore(asOf)`. Available intermediate bars are processed, then a still-OPEN trade becomes `UNPRICED` when its latest NSE quote is older than the expected session. `pricing_status_as_of` and `last_quote_date` retain the audit facts. Fresh data restores `PRICED`; Trade Status remains `OPEN`, so dedup still blocks re-entry. The workflow records unpriced counts/symbols in evaluate metadata and adds a briefing warning. **Gap-down CB:** if `bar.open < 0.7 ×` prior NSE `close` (`getPrevClose`), skip stop-out and target for **that bar only**; structured `CIRCUIT BREAKER` log includes recent `corporate_actions` flag (`hasCorporateActionInRange`). **Gap-up CB:** if `bar.open > 1.3 ×` prior close, suppress `highest_close_since_entry` update for that bar (stop/target still run); mitigates fake highs after post-resolution gaps. Day-1 ATR latch snaps `sourceDate` via `nextOpenOnOrAfter` when it falls on a non-session day. |
 | **Briefing** | `src/briefing/composer.ts` | Records `briefing` / `started` first, then reads `getPipelineHealth` (latest status per required stage). Normal path: `renderBriefing()` → `juice()` for Gmail-safe inline CSS (600px table layout). Regime card + change banner; **FII/DII flow attribution**; **ETF iNAV pricing** block for held ETFs (`etf-pricing-card.ts`, WARN/NOTE thresholds); **HITL GTT tickets** (`gtt-suggest.ts`, AI_PICK + BULL + 20% sleeve — never auto-places). **Degraded path:** partial-pipeline banner listing failed required stages; screens / AI picks / portfolio / momentum omitted. **`brief --skip-ai`:** skips mood LLM; still shows persisted `theses` when present (`resolveAiPicksStatus` checks thesis count before skip flag). Delivered via Nodemailer → Gmail SMTP (`delivered_at` persisted only after ≥1 SMTP recipient accepted). |
 
 NOTE: Fundamentals refresh is operational via `pnpm fundamentals:refresh` (Python annual + screener + Yahoo snapshot; see §3.5).
@@ -356,15 +356,15 @@ Do **not** VACUUM or mass-delete now. File size ~471–500MB with signals+indexe
 
 | PM2 name | Entry | Role |
 |---|---|---|
-| `market-pulse` | `dist/cli.js schedule` | Main croner: 08:45 / 16:30 weekdays, Sat 08:00, Sun jobs |
-| `kite-auth` | `dist/auth/kite-auth-server.js` | OAuth callback (`/auth/kite`, `/auth/callback`) + **08:30** auto-login cron |
+| `market-pulse` | `dist/cli.js schedule` | Main croner: 06:20 / 16:30 weekdays, Sat 08:00, Sun jobs |
+| `kite-auth` | `dist/auth/kite-auth-server.js` | OAuth callback (`/auth/kite`, `/auth/callback`) + **06:10** / **16:20** auto-login crons |
 
 Kite auto-login cron lives in `kite-auth-server.ts` (Playwright dynamic-import at trigger). `PLAYWRIGHT_BROWSERS_PATH=0` on `kite-auth` in ecosystem config.
 
 **Kite token flow:**
-1. **08:30 (automated):** `runKiteAutoLogin()` → Kite Connect login URL → userid/password/TOTP → redirect to `KITE_REDIRECT_URL` (duckdns `/auth/callback`) → `kite-auth` exchanges `request_token` → writes `KITE_ACCESS_TOKEN` to `.env` + SQLite `config.kite_access_token`. Auto-login polls for a **refreshed** row in local sqlite (new token value or new `updated_at`; same host as `kite-auth` only — do not run auto-login on a laptop when redirect points at Oracle).
-2. **Manual fallback:** `pnpm kite-login` (interactive) or open `/auth/kite` in browser. Required if auto-login fails before 08:45.
-3. **08:45 pipeline:** `portfolio-sync` / live scan read token from sqlite config or `.env`. If token missing/expired: Kite paths skip gracefully; ingest/enrich/screen/brief still run.
+1. **06:10 + 16:20 (automated):** `runKiteAutoLogin()` → Kite Connect login URL → userid/password/TOTP → redirect to `KITE_REDIRECT_URL` (duckdns `/auth/callback`) → `kite-auth` exchanges `request_token` → writes `KITE_ACCESS_TOKEN` to `.env` + SQLite `config.kite_access_token`. Same host as `kite-auth` only — do not run auto-login on a laptop when redirect points at Oracle. Evening slot covers mid-day token invalidation (second `generateSession` on the same api_key).
+2. **Manual fallback:** `pnpm kite-login` (interactive) or open `/auth/kite` in browser if auto-login fails.
+3. **06:20 Decision / 16:30 EOD:** `portfolio-sync` reads token from sqlite (preferred) or `.env`. If token missing/expired: Kite paths skip gracefully; ingest/enrich/screen/brief still run.
 
 **Env (auto-login):** `KITE_USER_ID`, `KITE_PASSWORD`, `KITE_TOTP_SECRET`, `KITE_REDIRECT_URL` (must match Kite Connect app), `KITE_AUTO_LOGIN_HEADLESS=true`. Playwright: `pnpm playwright:install` (browser binary); on Linux VM also `sudo pnpm playwright:install-deps` once (`PLAYWRIGHT_BROWSERS_PATH=0` → `node_modules`).
 
@@ -374,11 +374,12 @@ Kite auto-login cron lives in `kite-auth-server.ts` (Playwright dynamic-import a
 
 **Cron (reference — most jobs use PM2 croner, not raw cron):**
 ```
-30 8 * * 1-5   kite auto-login (PM2 kite-auth)
-45 8 * * 1-5   full daily pipeline (PM2 market-pulse schedule)
-0  8 * * 0     momentum rebalance (PM2 market-pulse schedule)
-15 10 * * 1-5  healthcheck → email alert on failure
-30 16 * * 1-5  EOD summary job (PM2 market-pulse schedule)
+10 6  * * 1-5   kite auto-login morning (PM2 kite-auth)
+20 6  * * 1-5   Decision Run (PM2 market-pulse schedule)
+20 16 * * 1-5   kite auto-login evening (PM2 kite-auth)
+30 16 * * 1-5   EOD Reconciliation (PM2 market-pulse schedule)
+0  8  * * 0     momentum rebalance (PM2 market-pulse schedule)
+15 10 * * 1-5   healthcheck → email alert on failure
 ```
 
 **Deploy scripts:** `deploy/sync-env-to-vm.sh`, `deploy/sync-db-to-vm.sh` (rsync with WAL checkpoint), `deploy/setup.sh` (Node 22 + pnpm + PM2 bootstrap), `deploy/ecosystem.config.cjs`.
