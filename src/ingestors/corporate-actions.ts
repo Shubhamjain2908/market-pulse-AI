@@ -132,11 +132,11 @@ export async function applyCorporateActionsFromYahooSplits(
           WHEN atr14_at_entry IS NOT NULL THEN atr14_at_entry / @factor
           ELSE NULL
         END
-    WHERE symbol = @symbol AND status = 'OPEN'
+    WHERE symbol = @symbol AND status = 'OPEN' AND source_date < @ex_date
   `);
 
   const listOpenTradeIds = db.prepare(
-    `SELECT id FROM paper_trades WHERE symbol = ? AND status = 'OPEN'`,
+    `SELECT id FROM paper_trades WHERE symbol = ? AND status = 'OPEN' AND source_date < ?`,
   );
 
   const appendLogNotes = db.prepare(`
@@ -202,9 +202,9 @@ export async function applyCorporateActionsFromYahooSplits(
         });
         if (insRes.changes === 0) return;
 
-        updatePaper.run({ symbol, factor: c.factor });
+        updatePaper.run({ symbol, factor: c.factor, ex_date: c.exDate });
 
-        const tradeIds = listOpenTradeIds.all(symbol) as Array<{ id: number }>;
+        const tradeIds = listOpenTradeIds.all(symbol, c.exDate) as Array<{ id: number }>;
         for (const t of tradeIds) {
           appendLogNotes.run({ trade_id: t.id, suffix });
         }

@@ -248,6 +248,11 @@ export async function runDailyWorkflow(
       stage: 'corporate-actions',
       policy: 'warn',
       work: () => applyCorporateActionsFromYahooSplits(db, { refDate: date }),
+      metadata: (result) => ({
+        symbolsChecked: result.symbolsChecked,
+        splitsApplied: result.splitsApplied,
+        fetchFailed: result.fetchFailed,
+      }),
     });
     if (!corporateActionsStage.ok) {
       log.warn(

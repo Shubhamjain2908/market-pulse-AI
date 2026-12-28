@@ -19,7 +19,7 @@ import {
   closePaperTrade,
   getOpenPaperTrades,
   getPrevClose,
-  hasCorporateActionInRange,
+  hasSplitInRange,
   type PaperTradeRow,
 } from '../db/queries.js';
 import {
@@ -298,9 +298,7 @@ export function evaluateOnePaperTrade(
     if (prevClose != null && Number.isFinite(prevClose) && bar.open < prevClose * 0.7) {
       skipStopTargetThisBar = true;
       const lowerEx = lowerExclusiveIsoFromBarDate(bar.date);
-      const caAppliedRecent = hasCorporateActionInRange(trade.symbol, lowerEx, bar.date, db)
-        ? 'Yes'
-        : 'No';
+      const caAppliedRecent = hasSplitInRange(trade.symbol, lowerEx, bar.date, db) ? 'Yes' : 'No';
       log.warn(
         {
           symbol: trade.symbol,

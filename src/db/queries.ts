@@ -127,7 +127,7 @@ export function getPrevClose(
   return row?.close;
 }
 
-export function hasCorporateActionInRange(
+export function hasSplitInRange(
   symbol: string,
   afterExclusive: string,
   beforeInclusive: string,
@@ -137,7 +137,7 @@ export function hasCorporateActionInRange(
     .prepare(
       `
       SELECT 1 AS x FROM corporate_actions
-      WHERE symbol = ? AND ex_date > ? AND ex_date <= ?
+      WHERE symbol = ? AND ex_date > ? AND ex_date <= ? AND type = 'split'
       LIMIT 1
     `,
     )
