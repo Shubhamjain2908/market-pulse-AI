@@ -23,7 +23,7 @@ import { isoDateIst } from '../ingestors/base/dates.js';
 import { getLlmProvider } from '../llm/index.js';
 import type { LlmProvider } from '../llm/types.js';
 import { child } from '../logger.js';
-import { lastOpenOnOrBefore } from '../market/trading-days.js';
+import { lastOpenOnOrBefore, listTradingDaysBackward } from '../market/trading-days.js';
 import type { Regime } from '../types/regime.js';
 import {
   computeInvestedPortfolioWeights,
@@ -130,14 +130,26 @@ HOLD is only acceptable if idiosyncratic recovery evidence exists in the supplie
 Otherwise prefer TRIM or EXIT and say why. Cite the drawdown magnitude in triggerReason.`;
 }
 
-/** Code-level enforcement: ADD into extension (RSI / 52W) and averaging-down R:R. */
+/** Code-level enforcement for ADD: regime, extension, trend, underwater and entry clustering. */
 export function applyPortfolioAddGuardrails(
   action: PortfolioAction,
   signals: Record<string, number>,
   position: { pnlPct: number | null; lastPrice: number | null },
   latestPaperEntry: { entryPrice: number; sourceDate: string } | null,
+  regime: Regime | null = null,
 ): PortfolioAction {
   if (action.action !== 'ADD') return action;
+
+  const downgrade = (suffix: string): PortfolioAction => ({
+    ...action,
+    action: 'HOLD',
+    conviction: Math.min(action.conviction, 0.55),
+    triggerReason: truncateTriggerReason(`${action.triggerReason} ${suffix}`),
+  });
+
+  if (regime === 'BEAR_TRENDING' || regime === 'CRISIS') {
+    return downgrade(`[Guardrail: ADD blocked in ${regime} regime — HOLD.]`);
+  }
 
   const symbol = action.symbol.toUpperCase();
   const isSignalExcluded = isAllocationInstrument(symbol);
@@ -167,29 +179,31 @@ export function applyPortfolioAddGuardrails(
   }
 
   const { pnlPct, lastPrice } = position;
-  if (pnlPct != null && pnlPct < -8) {
-    const breakevenGainPct = -pnlPct;
-    let stopDownsidePct = 0;
-    if (action.suggestedStop != null && lastPrice != null && lastPrice > 0) {
-      stopDownsidePct = ((lastPrice - action.suggestedStop) / lastPrice) * 100;
-    }
-    const passes =
-      stopDownsidePct >= 4 && breakevenGainPct <= 1.5 * stopDownsidePct && breakevenGainPct <= 15;
+  // Block all averaging down into underwater holdings (P&L <= 0).
+  if (pnlPct != null && pnlPct <= 0) {
+    return downgrade(
+      `[Guardrail: averaging down blocked on underwater position (P&L ${pnlPct.toFixed(1)}%) — HOLD.]`,
+    );
+  }
 
-    if (!passes) {
-      const suffix = `[Guardrail: averaging down requires R:R; breakeven +${breakevenGainPct.toFixed(1)}% vs stop -${stopDownsidePct.toFixed(1)}%]`;
-      let triggerReason = `${action.triggerReason} ${suffix}`;
-      if (triggerReason.length > 280) triggerReason = `${triggerReason.slice(0, 276)}…`;
-      return {
-        ...action,
-        action: 'HOLD',
-        conviction: Math.min(action.conviction, 0.55),
-        triggerReason,
-      };
+  const close = signals.close != null && Number.isFinite(signals.close) ? signals.close : lastPrice;
+  const sma50 = signals.sma_50;
+  if (close != null && sma50 != null && Number.isFinite(sma50) && close < sma50) {
+    return downgrade(
+      `[Guardrail: close ${close.toFixed(2)} < SMA50 ${sma50.toFixed(2)} — HOLD vs ADD below trend.]`,
+    );
+  }
+  const sma20 = signals.sma_20;
+  if (close != null && sma20 != null && Number.isFinite(sma20) && sma20 > 0) {
+    const extensionPct = ((close - sma20) / sma20) * 100;
+    if (extensionPct >= 5) {
+      return downgrade(
+        `[Guardrail: price ${extensionPct.toFixed(1)}% above SMA20 (≥5%) — HOLD vs ADD into extension.]`,
+      );
     }
   }
 
-  // Rule 9: Clustering guard — block ADD within 2% of prior paper entry unless breakout/pullback
+  // Rule 9: Clustering guard — block ADD within ±2% of prior paper entry unless breakout/pullback
   if (latestPaperEntry && lastPrice != null) {
     const entryPrice = latestPaperEntry.entryPrice;
     const proximityPct = ((lastPrice - entryPrice) / entryPrice) * 100;
@@ -199,7 +213,7 @@ export function applyPortfolioAddGuardrails(
     const isPullback = atr != null && lastPrice <= entryPrice - atr;
     const isBreakout = volRatio != null && volRatio > 1.5;
 
-    if (proximityPct > 0 && proximityPct <= 2 && !isPullback && !isBreakout) {
+    if (Math.abs(proximityPct) <= 2 && !isPullback && !isBreakout) {
       const suffix = `[Guardrail: ADD blocked — price within 2% of prior entry (₹${entryPrice.toFixed(2)}) without ATR pullback or 1.5x vol breakout.]`;
       return {
         ...action,
@@ -275,17 +289,20 @@ function getMostRecentPaperTradeEntry(
   asOfDate: string,
   db: DatabaseType,
 ): LatestPaperTradeContext | null {
+  // Open entries always count; closed entries count only within the last 20 trading days.
+  const cutoff = listTradingDaysBackward(asOfDate, 20).at(-1) ?? asOfDate;
   const row = db
     .prepare(
       `
       SELECT entry_price AS entryPrice, source_date AS sourceDate, signal_type AS signalType
       FROM paper_trades
       WHERE symbol = ? AND source_date <= ?
+        AND (status = 'OPEN' OR source_date >= ?)
       ORDER BY source_date DESC, id DESC
       LIMIT 1
     `,
     )
-    .get(symbol.toUpperCase(), asOfDate) as
+    .get(symbol.toUpperCase(), asOfDate, cutoff) as
     | { entryPrice: number; sourceDate: string; signalType: PaperTradeSignalType }
     | undefined;
   return row ?? null;
@@ -407,7 +424,7 @@ export async function analysePortfolio(
   );
 
   const liteRows = liteQueue.map((h) =>
-    buildLitePortfolioRow(h, date, db, weightResult.weightsPct),
+    buildLitePortfolioRow(h, date, db, weightResult.weightsPct, regimeCtx.regime),
   );
 
   const limit = pLimit(concurrency);
@@ -504,6 +521,7 @@ function buildLitePortfolioRow(
   date: string,
   db: DatabaseType,
   weightsPct: Map<string, number>,
+  regime: Regime | null,
 ): PortfolioAnalysisRow {
   const copy = buildLiteSnapshotCopy(h, date, db);
   const signals = getLatestSignalsMap(h.symbol, date, db);
@@ -535,6 +553,7 @@ function buildLitePortfolioRow(
       signals,
       { pnlPct: h.pnlPct ?? null, lastPrice: h.lastPrice ?? null },
       latestPaperEntry,
+      regime,
     ),
     signals,
     guardCtx,
@@ -620,6 +639,7 @@ async function analyseOne(
         lastPrice: h.lastPrice ?? null,
       },
       latestPaperEntry,
+      regime,
     ),
     signals,
     guardCtx,

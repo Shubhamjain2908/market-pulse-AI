@@ -13,6 +13,7 @@ import {
   type PaperTradeInsertRow,
   type PaperTradeSignalType,
 } from '../db/queries.js';
+import { getRegimeForCalendarDate } from '../db/regime-queries.js';
 import { child } from '../logger.js';
 import {
   aggregateSectorCapExceeded,
@@ -160,6 +161,7 @@ export function recordPaperTrades(
   const momentumCfg = loadMomentumConfig();
   const sizing = momentumCfg.position_sizing;
   const sectorMap = loadSectorMap();
+  const regime = getRegimeForCalendarDate(sourceDate, db)?.regime ?? null;
   const sectorCounts = openSectorCounts(db, sectorMap);
   const bookValueInr = resolveBookValueInr(db).bookValueInr;
 
@@ -340,6 +342,14 @@ export function recordPaperTrades(
   if (portfolio?.positions?.length) {
     for (const p of portfolio.positions) {
       if (p.action !== 'ADD') continue;
+      if (regime === 'BEAR_TRENDING' || regime === 'CRISIS') {
+        blockedPortfolioAdd++;
+        log.info(
+          { symbol: p.symbol, regime, event: 'portfolio_add_paper_regime_blocked' },
+          'PORTFOLIO_ADD paper trade blocked by regime',
+        );
+        continue;
+      }
       if (config.PORTFOLIO_ADD_PAPER_TRADES !== '1') {
         blockedPortfolioAdd++;
         log.info(
