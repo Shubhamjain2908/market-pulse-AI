@@ -14,6 +14,7 @@ import { getDb, resolveBookValueInr } from '../db/index.js';
 import {
   closePaperTrade,
   getNseCloseOnOrBefore,
+  getNseExactSessionBar,
   getOpenPaperTradesForSignal,
   hasOpenPaperTradeForSymbol,
   insertPaperTradeIfAbsent,
@@ -23,7 +24,7 @@ import {
   upsertThesis,
 } from '../db/queries.js';
 import { getRegimeForCalendarDate, isStrategyAllowed } from '../db/regime-queries.js';
-import { getAtr14 } from '../db/trailing-stop-queries.js';
+import { getAtr14, patchPaperTradePricingStatus } from '../db/trailing-stop-queries.js';
 import { getLlmProvider } from '../llm/index.js';
 import type { LlmProvider } from '../llm/types.js';
 import { child } from '../logger.js';
@@ -47,11 +48,24 @@ function closeManualAtSession(
   notes: string,
   db: DatabaseType,
 ): boolean {
-  const px = getNseCloseOnOrBefore(trade.symbol, sessionDate, db);
-  if (px == null) {
-    log.warn({ symbol: trade.symbol, sessionDate }, 'momentum exit skipped: no quote');
+  // Exit must be priced by this exact session's bar. A prior-day quote would
+  // book a stale price under a newer outcome date and bypass UNPRICED.
+  const bar = getNseExactSessionBar(trade.symbol, sessionDate, db);
+  if (bar == null) {
+    patchPaperTradePricingStatus(
+      trade.id,
+      'UNPRICED',
+      sessionDate,
+      trade.lastQuoteDate ?? null,
+      db,
+    );
+    log.warn(
+      { symbol: trade.symbol, sessionDate },
+      'momentum exit skipped: no quote for exact session',
+    );
     return false;
   }
+  const px = bar.close;
   const pnl = pnlPctLong(trade.entryPrice, px);
   const status = pnl >= 0 ? 'CLOSED_WIN' : 'CLOSED_LOSS';
   closePaperTrade(trade.id, status, sessionDate, px, pnl, db, notes, 'MANUAL');

@@ -282,11 +282,13 @@ export function runMomentumMfBacktest(opts: MomentumMfBacktestOpts): ClosedSimTr
     const regimeAllowed = regime != null && cfg.regime_gate.includes(regime as Regime);
 
     if (!regimeAllowed) {
+      const stillOpen: typeof open = [];
       for (const p of open) {
         const bx = barOnDate(ohlcv.get(p.symbol) ?? [], D);
         if (bx) closePositionAt(p, D, bx.close, 'REGIME_EXIT');
+        else stillOpen.push(p);
       }
-      open = [];
+      open = stillOpen;
     }
 
     for (const p of [...open]) {

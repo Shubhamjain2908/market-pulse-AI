@@ -75,6 +75,33 @@ export function getNseCloseOnOrBefore(
   return row.close;
 }
 
+export interface NseSessionBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+/** Exact NSE cash session bar on `date` (no lookback). Null when that session has no quote. */
+export function getNseExactSessionBar(
+  symbol: string,
+  date: string,
+  db: DatabaseType = getDb(),
+): NseSessionBar | null {
+  const row = db
+    .prepare(
+      `
+    SELECT date, open, high, low, close FROM quotes
+    WHERE symbol = ? AND exchange = 'NSE' AND date = ?
+    LIMIT 1
+  `,
+    )
+    .get(symbol.toUpperCase(), date) as NseSessionBar | undefined;
+  if (!row || !Number.isFinite(row.close)) return null;
+  return row;
+}
+
 export function getRecentQuotes(
   symbol: string,
   limit = 200,
