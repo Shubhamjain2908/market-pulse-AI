@@ -75,6 +75,25 @@ export function getNseCloseOnOrBefore(
   return row.close;
 }
 
+/** Exact NSE cash close on `date` (no lookback). Null when that session has no quote. */
+export function getNseExactSessionClose(
+  symbol: string,
+  date: string,
+  db: DatabaseType = getDb(),
+): number | null {
+  const row = db
+    .prepare(
+      `
+    SELECT close FROM quotes
+    WHERE symbol = ? AND exchange = 'NSE' AND date = ?
+    LIMIT 1
+  `,
+    )
+    .get(symbol.toUpperCase(), date) as { close: number } | undefined;
+  if (!row || !Number.isFinite(row.close)) return null;
+  return row.close;
+}
+
 export function getRecentQuotes(
   symbol: string,
   limit = 200,
