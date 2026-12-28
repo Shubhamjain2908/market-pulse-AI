@@ -23,6 +23,7 @@ import { closeDb, getDb, migrate } from '../../src/db/index.js';
 import { getOpenPaperTradesForSignal } from '../../src/db/queries.js';
 import { seedStrategyGates } from '../../src/db/regime-queries.js';
 import type { LlmProvider } from '../../src/llm/types.js';
+import { listTradingDaysBackward } from '../../src/market/trading-days.js';
 import {
   applyMomentumRegimeGateExits,
   runMomentumRebalance,
@@ -512,6 +513,54 @@ describe('strategies/momentum-rebalance', () => {
     expect(a.entriesInserted).toBe(1);
     expect(b.entriesInserted).toBe(0);
     expect(getOpenPaperTradesForSignal('momentum_mf', db)).toHaveLength(1);
+    db.close();
+  });
+  it('keeps illiquid existing holdings open and blocks new illiquid entries', async () => {
+    const db = openMomentumTestDb();
+    const session = '2026-05-08';
+    insertRegimeBull(db, session);
+
+    const insSig = db.prepare(
+      `INSERT INTO signals (symbol, date, name, value, source) VALUES (?, ?, ?, ?, 'test')`,
+    );
+    for (const sym of ['HOLD', 'ILLIQ']) {
+      quote(db, sym, session, 100);
+      insSig.run(sym, session, 'mom_12_1_return', 0.5);
+      insSig.run(sym, session, 'mom_relative_strength_ba', 1);
+      insSig.run(sym, session, 'mom_volume_breakout_flag', 1);
+    }
+    sigAtr14(db, 'ILLIQ', session, 2);
+
+    // Full fresh window of thin turnover (<5 Cr median) for both symbols.
+    const insDeliv = db.prepare(
+      `INSERT INTO nse_delivery (symbol, date, ttl_trd_qnty, turnover_lacs, deliv_qty, deliv_per)
+       VALUES (?, ?, 1000, 100, 100, 10)`,
+    );
+    for (const date of listTradingDaysBackward(session, 20)) {
+      for (const sym of ['HOLD', 'ILLIQ']) insDeliv.run(sym, date);
+    }
+
+    db.prepare(
+      `
+      INSERT INTO paper_trades (
+        symbol, signal_type, source_date, entry_price, stop_loss, target,
+        time_horizon, max_hold_days, status
+      ) VALUES ('HOLD', 'momentum_mf', '2026-04-01', 100, 92, 115, 'medium', 90, 'OPEN')
+    `,
+    ).run();
+
+    const r = await runMomentumRebalance({
+      calendarDate: session,
+      db,
+      universe: ['HOLD', 'ILLIQ'],
+      skipThesis: true,
+    });
+
+    expect(r.rankerSnapshot).toEqual({ universeSize: 2, eligibleCount: 2 });
+    expect(r.closedRankDecay).toBe(0);
+    expect(r.entriesInserted).toBe(0);
+    const open = getOpenPaperTradesForSignal('momentum_mf', db).map((t) => t.symbol);
+    expect(open).toEqual(['HOLD']);
     db.close();
   });
 });

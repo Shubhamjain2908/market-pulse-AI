@@ -210,11 +210,6 @@ export function runMomentumRanker(opts: {
 
   let universe = (opts.universe ?? getMomentumUniverseSymbols()).map((s) => s.toUpperCase());
   universe = [...new Set(universe)].sort((a, b) => a.localeCompare(b));
-  log.info(
-    { universeSize: universe.length },
-    'liquidity filter deferred to v1.1 — universe loaded from config',
-  );
-
   const factorMap = loadFactorSnapshots(universe, asOf, db);
   const fundMap = loadLatestFundamentals(universe, asOf, db);
 

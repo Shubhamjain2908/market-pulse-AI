@@ -33,6 +33,7 @@ import { lastOpenOnOrBefore } from '../market/trading-days.js';
 import { runMomentumRanker } from '../rankers/momentum-ranker.js';
 import { type Thesis, ThesisSchema } from '../types/domain.js';
 import type { Regime } from '../types/regime.js';
+import { isIlliquidByTurnover } from '../utils/liquidity.js';
 import {
   aggregateSectorCapExceeded,
   computePositionWeightPct,
@@ -493,6 +494,16 @@ export async function runMomentumRebalance(
 
     const rkNew = rankBySymbol.get(sym);
     if (rkNew == null || !Number.isFinite(rkNew) || rkNew > exitThreshold) {
+      continue;
+    }
+
+    // Liquidity is an entry-admission gate only. Existing holdings keep their
+    // rank and are never liquidated just because delivery turnover is thin.
+    if (isIlliquidByTurnover(sym, sessionDate, db)) {
+      log.info(
+        { symbol: sym, sessionDate, reason: 'illiquid_turnover' },
+        'momentum-rebalance entry skipped — 20d median turnover below 5 Cr',
+      );
       continue;
     }
 

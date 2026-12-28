@@ -18,6 +18,7 @@ import { applyCorporateActionsFromYahooSplits } from '../ingestors/corporate-act
 import { runExtSignalHoldingsIngestor } from '../ingestors/ext-signal-holdings-ingestor.js';
 import { fetchInavSnapshots } from '../ingestors/inav-fetcher.js';
 import { fetchPromoterPledge } from '../ingestors/nse/pledge-fetcher.js';
+import { ingestNseDelivery } from '../ingestors/nse-delivery.js';
 import { syncMomentumEarningsCalendarFromYahoo } from '../ingestors/yahoo/earnings-ingestor.js';
 import { ingestYahooSnapshots } from '../ingestors/yahoo-snapshot-ingestor.js';
 import { child } from '../logger.js';
@@ -240,6 +241,42 @@ export async function runDailyWorkflow(
         category: 'Ingest',
         message: `${f.ingestor} could not fetch ${f.capability}: ${f.reason}`,
       });
+    }
+
+    // The daily delivery file is published after the session closes. The 06:20
+    // Decision Run must request the previous completed session; the EOD run can
+    // request the current session. An unavailable file fails the warn stage.
+    const deliveryDate = admitNew
+      ? (previousOpenTradingDay(date) ?? date)
+      : (lastOpenOnOrBefore(date) ?? date);
+    const nseDeliveryStage = await runStage({
+      db,
+      runDate,
+      stage: 'nse-delivery',
+      policy: 'warn',
+      work: async () => {
+        const result = await ingestNseDelivery({ date: deliveryDate, db });
+        if (result.failed) {
+          throw new Error(
+            `NSE delivery unavailable for ${result.date}${result.error ? `: ${result.error}` : ''}`,
+          );
+        }
+        return result;
+      },
+      metadata: (result) => ({
+        date: result.date,
+        rowsFetched: result.rowsFetched,
+        written: result.written,
+        skippedNotTracked: result.skippedNotTracked,
+        skippedDateMismatch: result.skippedDateMismatch,
+      }),
+    });
+    if (!nseDeliveryStage.ok) {
+      log.warn(
+        { err: nseDeliveryStage.message, deliveryDate },
+        'nse delivery ingest unavailable; continuing workflow',
+      );
+      warnings.push({ category: 'NSE delivery', message: nseDeliveryStage.message });
     }
 
     const corporateActionsStage = await runStage({

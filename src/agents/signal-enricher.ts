@@ -6,6 +6,7 @@
 
 import { getMomentumUniverseSymbols } from '../config/loaders.js';
 import { getDb } from '../db/index.js';
+import { enrichDeliverySignals } from '../enrichers/delivery-signals.js';
 import { enrichMomentumSignals } from '../enrichers/momentum-signals.js';
 import { type EnricherStats, TechnicalEnricher } from '../enrichers/technical/enricher.js';
 import { isoDateIst } from '../ingestors/base/dates.js';
@@ -25,6 +26,7 @@ export interface EnrichRunResult extends EnricherStats {
   date: string;
   momentumBlackoutSignalsWritten: number;
   momentumFactorSignalsWritten: number;
+  deliverySignalsWritten: number;
 }
 
 export async function runSignalEnricher(opts: EnrichRunOptions = {}): Promise<EnrichRunResult> {
@@ -40,6 +42,14 @@ export async function runSignalEnricher(opts: EnrichRunOptions = {}): Promise<En
 
   let momentumBlackoutSignalsWritten = 0;
   let momentumFactorSignalsWritten = 0;
+  let deliverySignalsWritten = 0;
+
+  try {
+    const d = enrichDeliverySignals(date, symbols, db);
+    deliverySignalsWritten = d.signalsWritten;
+  } catch (err) {
+    log.warn({ err: (err as Error).message }, 'delivery signals skipped');
+  }
 
   try {
     const momentumUniverse = getMomentumUniverseSymbols();
@@ -63,5 +73,6 @@ export async function runSignalEnricher(opts: EnrichRunOptions = {}): Promise<En
     ...stats,
     momentumBlackoutSignalsWritten,
     momentumFactorSignalsWritten,
+    deliverySignalsWritten,
   };
 }
