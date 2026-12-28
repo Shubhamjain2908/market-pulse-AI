@@ -125,6 +125,76 @@ describe('strategies/momentum-rebalance', () => {
     db.close();
   });
 
+  it('regime exit closes at the exact-session close even when a prior-day bar exists', () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+    quote(db, 'ZZZ', '2026-05-04', 90);
+    quote(db, 'ZZZ', '2026-05-05', 105);
+    db.prepare(
+      `
+      INSERT INTO paper_trades (
+        symbol, signal_type, source_date, entry_price, stop_loss, target,
+        time_horizon, max_hold_days, status
+      ) VALUES ('ZZZ', 'momentum_mf', '2026-04-01', 100, 92, 115, 'medium', 90, 'OPEN')
+    `,
+    ).run();
+
+    const n = applyMomentumRegimeGateExits({
+      calendarDate: '2026-05-05',
+      regime: 'CHOPPY',
+      db,
+    });
+    expect(n).toBe(1);
+    const row = db
+      .prepare(`SELECT status, outcome_date, exit_price FROM paper_trades WHERE symbol = 'ZZZ'`)
+      .get() as { status: string; outcome_date: string; exit_price: number };
+    expect(row.status).toBe('CLOSED_WIN');
+    expect(row.outcome_date).toBe('2026-05-05');
+    expect(row.exit_price).toBe(105);
+    db.close();
+  });
+
+  it('regime exit marks UNPRICED when only a prior-day quote exists, then closes after backfill', () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+    quote(db, 'ZZZ', '2026-05-04', 100);
+    db.prepare(
+      `
+      INSERT INTO paper_trades (
+        symbol, signal_type, source_date, entry_price, stop_loss, target,
+        time_horizon, max_hold_days, status
+      ) VALUES ('ZZZ', 'momentum_mf', '2026-04-01', 100, 92, 115, 'medium', 90, 'OPEN')
+    `,
+    ).run();
+
+    const n = applyMomentumRegimeGateExits({
+      calendarDate: '2026-05-05',
+      regime: 'CHOPPY',
+      db,
+    });
+    expect(n).toBe(0);
+    const openAfterMiss = getOpenPaperTradesForSignal('momentum_mf', db);
+    expect(openAfterMiss).toHaveLength(1);
+    expect(openAfterMiss[0]?.pricingStatus).toBe('UNPRICED');
+    expect(openAfterMiss[0]?.pricingStatusAsOf).toBe('2026-05-05');
+
+    quote(db, 'ZZZ', '2026-05-05', 108);
+    const n2 = applyMomentumRegimeGateExits({
+      calendarDate: '2026-05-05',
+      regime: 'CHOPPY',
+      db,
+    });
+    expect(n2).toBe(1);
+    expect(getOpenPaperTradesForSignal('momentum_mf', db)).toHaveLength(0);
+    const row = db
+      .prepare(`SELECT status, outcome_date, exit_price FROM paper_trades WHERE symbol = 'ZZZ'`)
+      .get() as { status: string; outcome_date: string; exit_price: number };
+    expect(row.status).toBe('CLOSED_WIN');
+    expect(row.outcome_date).toBe('2026-05-05');
+    expect(row.exit_price).toBe(108);
+    db.close();
+  });
+
   it('runMomentumRebalance gates in non-bull regime (no rebalance writes)', async () => {
     const db = openMomentumTestDb();
     const session = '2026-05-08';
