@@ -247,6 +247,53 @@ describe('recordPaperTrades', () => {
     expect(o[0]?.maxHoldDays).toBe(90);
   });
 
+  it('blocks PORTFOLIO_ADD inserts in BEAR_TRENDING regime', () => {
+    portfolioAddPaperTrades.value = '1';
+    db.prepare(
+      `
+      INSERT INTO regime_daily (
+        date, regime, score_total, score_trend, score_vix, score_fii, score_breadth,
+        vix_value, nifty_vs_sma200, fii_20d_net, crisis_override, regime_age
+      ) VALUES ('2026-04-30', 'BEAR_TRENDING', -6, -2, -1, -1, -1, 22, -3, -100, 0, 5)
+    `,
+    ).run();
+    const portfolio: PortfolioSummary = {
+      totalValue: 1,
+      totalPnl: 0,
+      totalPnlPct: 0,
+      dayChange: null,
+      dayChangePct: null,
+      source: 'manual',
+      positions: [
+        {
+          symbol: 'INFY',
+          qty: 1,
+          avgPrice: 100,
+          lastPrice: 150,
+          pnl: null,
+          pnlPct: null,
+          dayChangePct: null,
+          action: 'ADD',
+          conviction: 0.8,
+          thesis: null,
+          triggerReason: null,
+          bullPoints: [],
+          bearPoints: [],
+          suggestedStop: 140,
+          suggestedTarget: 180,
+        },
+      ],
+    };
+    const r = recordPaperTrades('2026-05-01', [], portfolio, db);
+    expect(r.insertedPortfolioAdd).toBe(0);
+    expect(r.blockedPortfolioAdd).toBe(1);
+    expect(getOpenPaperTrades(db)).toHaveLength(0);
+    expect(mockInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: 'INFY', event: 'portfolio_add_paper_regime_blocked' }),
+      'PORTFOLIO_ADD paper trade blocked by regime',
+    );
+  });
+
   it('skips PORTFOLIO_ADD inserts by default', () => {
     const portfolio: PortfolioSummary = {
       totalValue: 1,

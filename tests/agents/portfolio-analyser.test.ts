@@ -362,14 +362,77 @@ describe('portfolio analyser', () => {
     expect(out.triggerReason).toContain('Guardrail');
   });
 
-  it('preserves ADD on a shallow loss with a wide enough stop', () => {
+  it('downgrades ADD on a shallow underwater position (pnlPct -3%)', () => {
     const out = applyPortfolioAddGuardrails(
       { ...baseAction(), action: 'ADD', suggestedStop: 280, triggerReason: 'Dip buy.' },
       { rsi_14: 50, pct_from_52w_high: -20 },
-      { pnlPct: -3.5, lastPrice: 315 },
+      { pnlPct: -3, lastPrice: 315 },
       null,
     );
-    expect(out.action).toBe('ADD');
+    expect(out.action).toBe('HOLD');
+    expect(out.triggerReason).toContain('underwater');
+  });
+
+  it('downgrades ADD in BEAR_TRENDING and CRISIS regimes', () => {
+    for (const regime of ['BEAR_TRENDING', 'CRISIS'] as const) {
+      const out = applyPortfolioAddGuardrails(
+        baseAction(),
+        { rsi_14: 45, pct_from_52w_high: -30 },
+        { pnlPct: 5, lastPrice: 315 },
+        null,
+        regime,
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).toContain(regime);
+    }
+  });
+
+  it('downgrades ADD when close is below SMA50', () => {
+    const out = applyPortfolioAddGuardrails(
+      baseAction(),
+      { rsi_14: 45, pct_from_52w_high: -30, close: 95, sma_50: 100, sma_20: 94 },
+      { pnlPct: 5, lastPrice: 95 },
+      null,
+    );
+    expect(out.action).toBe('HOLD');
+    expect(out.triggerReason).toContain('SMA50');
+  });
+
+  it('downgrades ADD when price is 6% above SMA20', () => {
+    const out = applyPortfolioAddGuardrails(
+      baseAction(),
+      { rsi_14: 45, pct_from_52w_high: -30, close: 106, sma_50: 90, sma_20: 100 },
+      { pnlPct: 5, lastPrice: 106 },
+      null,
+    );
+    expect(out.action).toBe('HOLD');
+    expect(out.triggerReason).toContain('SMA20');
+  });
+
+  it('blocks symmetric ±2% proximity adds (99, 100, 101 vs prior entry 100)', () => {
+    for (const price of [99, 100, 101]) {
+      const out = applyPortfolioAddGuardrails(
+        baseAction(),
+        {
+          rsi_14: 45,
+          pct_from_52w_high: -30,
+          close: price,
+          sma_50: 90,
+          sma_20: 100,
+        },
+        { pnlPct: 5, lastPrice: price },
+        { entryPrice: 100, sourceDate: '2026-04-20' },
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).toContain('within 2% of prior entry');
+    }
+    const outside = applyPortfolioAddGuardrails(
+      baseAction(),
+      { rsi_14: 45, pct_from_52w_high: -30, close: 97, sma_50: 90, sma_20: 100 },
+      { pnlPct: 5, lastPrice: 97 },
+      { entryPrice: 100, sourceDate: '2026-04-20' },
+    );
+    expect(outside.action).toBe('ADD');
   });
 
   it('preserves ADD on a winning position even with a tight stop', () => {
