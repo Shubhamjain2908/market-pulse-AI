@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { closeDb, getDb, migrate } from '../../src/db/index.js';
-import { insertPaperTradeIfAbsent } from '../../src/db/queries.js';
+import { hasCorporateActionInRange, insertPaperTradeIfAbsent } from '../../src/db/queries.js';
 import { applyCorporateActionsFromYahooSplits } from '../../src/ingestors/corporate-actions.js';
 
 describe('ingestors/corporate-actions', () => {
@@ -85,6 +85,81 @@ describe('ingestors/corporate-actions', () => {
       entry_price: number;
     };
     expect(pt2.entry_price).toBe(100);
+
+    db.close();
+  });
+
+  it('rescales only OPEN trades entered before the split ex_date', async () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+
+    insertPaperTradeIfAbsent(
+      {
+        symbol: 'SPLT2',
+        signalType: 'AI_PICK',
+        sourceDate: '2024-10-25',
+        entryPrice: 100,
+        stopLoss: 90,
+        target: 120,
+        timeHorizon: 'medium',
+        maxHoldDays: 90,
+      },
+      db,
+    );
+    insertPaperTradeIfAbsent(
+      {
+        symbol: 'SPLT2',
+        signalType: 'AI_PICK',
+        sourceDate: '2024-10-29',
+        entryPrice: 100,
+        stopLoss: 90,
+        target: 120,
+        timeHorizon: 'medium',
+        maxHoldDays: 90,
+      },
+      db,
+    );
+
+    const exMs = new Date('2024-10-28T12:00:00+05:30').getTime();
+    const fetchSplitHistory = async () => [{ date: exMs, numerator: 2, denominator: 1 }];
+
+    const r = await applyCorporateActionsFromYahooSplits(db, {
+      refDate: '2024-11-01',
+      fetchSplitHistory,
+    });
+    expect(r.splitsApplied).toBe(1);
+
+    const preSplit = db
+      .prepare(
+        `SELECT entry_price FROM paper_trades WHERE symbol = 'SPLT2' AND source_date = '2024-10-25'`,
+      )
+      .get() as { entry_price: number };
+    const postSplit = db
+      .prepare(
+        `SELECT entry_price FROM paper_trades WHERE symbol = 'SPLT2' AND source_date = '2024-10-29'`,
+      )
+      .get() as { entry_price: number };
+    expect(preSplit.entry_price).toBe(50);
+    expect(postSplit.entry_price).toBe(100);
+
+    db.close();
+  });
+
+  it('hasCorporateActionInRange ignores dividend rows and matches split rows', () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+
+    db.prepare(
+      `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
+       VALUES ('DIV', '2026-05-05', 'dividend', 1, 'yahoo')`,
+    ).run();
+    expect(hasCorporateActionInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(false);
+
+    db.prepare(
+      `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
+       VALUES ('DIV', '2026-05-05', 'split', 2, 'yahoo')`,
+    ).run();
+    expect(hasCorporateActionInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(true);
 
     db.close();
   });
