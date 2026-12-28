@@ -154,7 +154,7 @@ describe('strategies/momentum-rebalance', () => {
     db.close();
   });
 
-  it('regime exit marks UNPRICED when only a prior-day quote exists, then closes after backfill', () => {
+  it('regime exit skips a prior-day quote without touching pricing status, then closes after backfill', () => {
     const db = getDb({ path: dbPath });
     migrate(db);
     quote(db, 'ZZZ', '2026-05-04', 100);
@@ -175,8 +175,8 @@ describe('strategies/momentum-rebalance', () => {
     expect(n).toBe(0);
     const openAfterMiss = getOpenPaperTradesForSignal('momentum_mf', db);
     expect(openAfterMiss).toHaveLength(1);
-    expect(openAfterMiss[0]?.pricingStatus).toBe('UNPRICED');
-    expect(openAfterMiss[0]?.pricingStatusAsOf).toBe('2026-05-05');
+    expect(openAfterMiss[0]?.pricingStatus).toBe('PRICED');
+    expect(openAfterMiss[0]?.pricingStatusAsOf ?? null).toBeNull();
 
     quote(db, 'ZZZ', '2026-05-05', 108);
     const n2 = applyMomentumRegimeGateExits({
