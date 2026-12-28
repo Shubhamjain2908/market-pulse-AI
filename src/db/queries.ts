@@ -118,7 +118,7 @@ export function hasCorporateActionInRange(
     .prepare(
       `
       SELECT 1 AS x FROM corporate_actions
-      WHERE symbol = ? AND ex_date > ? AND ex_date <= ?
+      WHERE symbol = ? AND ex_date > ? AND ex_date <= ? AND type = 'split'
       LIMIT 1
     `,
     )
