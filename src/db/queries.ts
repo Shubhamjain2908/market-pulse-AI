@@ -75,6 +75,19 @@ export function getNseCloseOnOrBefore(
   return row.close;
 }
 
+/** Upsert the active Kite access token into `config` (shared by auth server and CLI login). */
+export function upsertKiteAccessToken(token: string, db: DatabaseType = getDb()): void {
+  db.prepare(
+    `
+    INSERT INTO config (key, value, updated_at)
+    VALUES ('kite_access_token', ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = CURRENT_TIMESTAMP
+  `,
+  ).run(token);
+}
+
 export function getRecentQuotes(
   symbol: string,
   limit = 200,

@@ -17,7 +17,10 @@ import { exec } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
+import type { Database as DatabaseType } from 'better-sqlite3';
 import { PROJECT_DOTENV_PATH } from '../../config/project-paths.js';
+import { getDb, migrate } from '../../db/index.js';
+import { upsertKiteAccessToken } from '../../db/queries.js';
 import { child } from '../../logger.js';
 import { KiteClient } from './client.js';
 
@@ -32,6 +35,7 @@ export interface KiteLoginResult {
 
 export async function runKiteLogin(
   envPath = process.env.MP_DOTENV_PATH ?? PROJECT_DOTENV_PATH,
+  db: DatabaseType = getDb(),
 ): Promise<KiteLoginResult> {
   const client = new KiteClient();
   const url = client.loginUrl();
@@ -60,6 +64,10 @@ export async function runKiteLogin(
   const session = await client.generateSession(requestToken);
   upsertEnvVar(envPath, 'KITE_ACCESS_TOKEN', session.access_token);
   assertEnvFileHasKey(envPath, 'KITE_ACCESS_TOKEN', session.access_token);
+  // CLI login must also refresh SQLite: the PM2 scheduler reads the DB token
+  // first and never reloads `.env`.
+  migrate(db);
+  upsertKiteAccessToken(session.access_token, db);
   const st = statSync(envPath);
   log.info(
     {

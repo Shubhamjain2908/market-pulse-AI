@@ -81,11 +81,8 @@ async function fetchKiteHoldings(date: string): Promise<PortfolioHoldingRow[]> {
   try {
     holdings = await client.getHoldings();
   } catch (err) {
-    if (err instanceof KiteApiError && err.isTokenExpired()) {
-      throw new Error(
-        'Kite access_token has expired. Refresh via /auth/kite or `pnpm cli kite-login` (tokens expire ~6 AM IST daily).',
-      );
-    }
+    const mapped = mapKiteHoldingsError(err);
+    if (mapped) throw mapped;
     throw err;
   }
 
@@ -110,6 +107,25 @@ async function fetchKiteHoldings(date: string): Promise<PortfolioHoldingRow[]> {
         raw: JSON.stringify(h),
       };
     });
+}
+
+/** Map Kite holdings errors to clear messages; returns null for unrelated errors. */
+export function mapKiteHoldingsError(err: unknown): Error | null {
+  if (err instanceof KiteApiError && err.errorType === 'TokenException') {
+    return new Error(
+      'Kite access_token has expired. Refresh via /auth/kite or `pnpm cli kite-login` (tokens expire ~6 AM IST daily).',
+    );
+  }
+  if (
+    err instanceof KiteApiError &&
+    err.errorType === 'GeneralException' &&
+    err.statusCode === 403
+  ) {
+    return new Error(
+      'Kite API rejected the holdings request with HTTP 403 GeneralException. This is a permission/API error. Check Kite Connect app permissions and IP whitelist.',
+    );
+  }
+  return null;
 }
 
 export function resolveKiteAccessToken(db: DatabaseType, envToken?: string): string {
