@@ -18,6 +18,7 @@ import { applyCorporateActionsFromYahooSplits } from '../ingestors/corporate-act
 import { runExtSignalHoldingsIngestor } from '../ingestors/ext-signal-holdings-ingestor.js';
 import { fetchInavSnapshots } from '../ingestors/inav-fetcher.js';
 import { fetchPromoterPledge } from '../ingestors/nse/pledge-fetcher.js';
+import { ingestNseDelivery } from '../ingestors/nse-delivery.js';
 import { syncMomentumEarningsCalendarFromYahoo } from '../ingestors/yahoo/earnings-ingestor.js';
 import { ingestYahooSnapshots } from '../ingestors/yahoo-snapshot-ingestor.js';
 import { child } from '../logger.js';
@@ -240,6 +241,29 @@ export async function runDailyWorkflow(
         category: 'Ingest',
         message: `${f.ingestor} could not fetch ${f.capability}: ${f.reason}`,
       });
+    }
+
+    const nseDeliveryStage = await runStage({
+      db,
+      runDate,
+      stage: 'nse-delivery',
+      policy: 'warn',
+      work: () => ingestNseDelivery({ date, db }),
+      metadata: (result) => ({
+        rowsFetched: result.rowsFetched,
+        written: result.written,
+        skippedNotTracked: result.skippedNotTracked,
+        failed: result.failed,
+      }),
+    });
+    if (!nseDeliveryStage.ok) {
+      log.warn(
+        { err: nseDeliveryStage.message },
+        'nse delivery ingest failed; continuing workflow',
+      );
+      warnings.push({ category: 'NSE delivery', message: nseDeliveryStage.message });
+    } else if (nseDeliveryStage.result.failed) {
+      log.warn({ date }, 'nse delivery file unavailable; continuing without fresh delivery data');
     }
 
     const corporateActionsStage = await runStage({

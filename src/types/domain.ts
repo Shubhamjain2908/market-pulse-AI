@@ -130,6 +130,7 @@ export const SignalSchema = z.object({
     'flow',
     'momentum',
     'momentum_ranker',
+    'delivery',
     'stage-breadth',
   ]),
 });

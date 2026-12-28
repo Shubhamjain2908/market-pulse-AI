@@ -491,3 +491,14 @@ CREATE TABLE corporate_actions (
   applied_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(symbol, ex_date, type)
 );
+-- Migration 0031: NSE daily delivery data (sec_bhavdata_full, EQ series, tracked symbols only).
+CREATE TABLE nse_delivery (
+  symbol      TEXT NOT NULL,
+  date        TEXT NOT NULL,
+  ttl_trd_qnty INTEGER,
+  turnover_lacs REAL,
+  deliv_qty   INTEGER,
+  deliv_per   REAL,
+  PRIMARY KEY (symbol, date)
+);
+CREATE INDEX idx_nse_delivery_date ON nse_delivery(date);

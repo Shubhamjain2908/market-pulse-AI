@@ -10,6 +10,7 @@ import {
 } from '../db/queries.js';
 import type { ScreenResult } from '../types/domain.js';
 import type { Regime } from '../types/regime.js';
+import { isIlliquidByTurnover } from '../utils/liquidity.js';
 import type { ScreenEngineResult } from './engine.js';
 import {
   createEmptyQualityGarpFunnel,
@@ -88,7 +89,7 @@ export function runQualityGarpScreen(
 } {
   const { date, provider, persist, regime, etfExclusions, pointInTimeFundamentals } = opts;
   const qualityUniverse = resolveQualityGarpSymbols(db, opts.symbols);
-  const symbols = qualityUniverse.symbols;
+  const symbols = qualityUniverse.symbols.filter((sym) => !isIlliquidByTurnover(sym, date, db));
   const funnel = createEmptyQualityGarpFunnel();
   funnel.universe = symbols.length;
 
