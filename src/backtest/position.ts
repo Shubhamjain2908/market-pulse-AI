@@ -190,7 +190,7 @@ export function stepLongPositionOneBar(
   const highestCloseAfterToday =
     highestClose === null ? bar.close : Math.max(highestClose, bar.close);
   const unrealisedPct = peakUnrealisedPct(state.entryPrice, highestCloseAfterToday);
-  if (unrealisedPct >= state.lockInThresholdPct) wasTailWinner = true;
+  const wasTailWinnerAfterToday = wasTailWinner || unrealisedPct >= state.lockInThresholdPct;
 
   const prevCloseRow = db
     .prepare(
@@ -247,6 +247,10 @@ export function stepLongPositionOneBar(
     return { status: 'closed', result: finish(exitPx, exitReason, bar.date, elapsedTradingDays) };
   }
 
+  // A stop exit must not use today's close to update wasTailWinner; only close
+  // exits and positions that survive the bar may update it.
+  wasTailWinner = wasTailWinnerAfterToday;
+
   if (!skipStopTargetThisBar && hitTg) {
     return {
       status: 'closed',
@@ -264,7 +268,12 @@ export function stepLongPositionOneBar(
   // Position survived today's bar: update the close watermark and ratchet the
   // stop for the next session only.
   highestClose = highestCloseAfterToday;
-  if (atr14Today !== undefined && Number.isFinite(atr14Today) && atr14Today > 0) {
+  if (
+    !skipTrailThisBar &&
+    atr14Today !== undefined &&
+    Number.isFinite(atr14Today) &&
+    atr14Today > 0
+  ) {
     const mult = activeMultiplier(state, highestCloseAfterToday);
     const computedATRStop = highestCloseAfterToday - mult * atr14Today;
     if (hardFloor > computedATRStop) floorBinding = true;

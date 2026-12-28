@@ -151,11 +151,36 @@ describe('stepLongPositionOneBar', () => {
     });
 
     const bar = { date: '2026-05-02', open: 100, high: 112, low: 94, close: 110 };
-    const out = stepLongPositionOneBar(state, bar, undefined, 1, db, 0);
+    // Pass a live ATR on bar 1 so only the day-1 skipTrailThisBar latch prevents ratcheting.
+    const out = stepLongPositionOneBar(state, bar, 4, 1, db, 0);
     expect(out.status).toBe('open');
     if (out.status !== 'open') return;
     expect(out.state.stopLoss).toBe(92);
     expect(out.state.highestClose).toBe(110);
+  });
+
+  it('does not mark wasTailWinner on a stop exit that closed much higher', () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+
+    const state = initLongTrailState({
+      symbol: 'HHH',
+      entryPrice: 100,
+      sourceDate: '2026-05-01',
+      initialMultiplier: 2.5,
+      initialStopLoss: 92,
+      target: 130,
+      maxHoldDays: 90,
+      atr14AtSourceDate: 4,
+    });
+
+    const bar = { date: '2026-05-02', open: 100, high: 126, low: 91, close: 125 };
+    const out = stepLongPositionOneBar(state, bar, 4, 1, db, 0);
+    expect(out.status).toBe('closed');
+    if (out.status === 'closed') {
+      expect(out.result.exitGrossPrice).toBe(92);
+      expect(out.result.wasTailWinner).toBe(false);
+    }
   });
 
   it('labels first-bar stop-out INITIAL_STOP when day-1 latch runs (no ATR at source)', () => {
