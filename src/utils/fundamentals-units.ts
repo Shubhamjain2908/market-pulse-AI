@@ -3,7 +3,11 @@
  *
  * Source units differ:
  * - `yahoo_annual` stores fractions (`0.15` = 15%) → multiply by 100.
- * - `screener` and `yahoo_snapshot` store percentage points (`15` = 15%) → unchanged.
+ * - `screener` stores percentage points (`15` = 15%) → unchanged.
+ * - `yahoo_snapshot` provenance is mixed: the TypeScript upsert inherits the
+ *   Screener percentage, while the Python backfill can write fractional
+ *   `earningsGrowth`. It is intentionally left untouched instead of guessing
+ *   units from magnitude.
  *
  * Units are never guessed from magnitude, and historical DB rows are not mutated.
  */

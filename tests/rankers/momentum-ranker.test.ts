@@ -32,6 +32,9 @@ describe('rankers/momentum-ranker helpers', () => {
     expect(normalizeProfitGrowthPct(-0.08, 'yahoo_annual')).toBeCloseTo(-8, 10);
     expect(normalizeProfitGrowthPct(-8, 'screener')).toBe(-8);
     expect(normalizeProfitGrowthPct(-0.04, 'yahoo_snapshot')).toBe(-0.04);
+    // Mixed snapshot provenance: percentage-point rows must not be scaled.
+    expect(normalizeProfitGrowthPct(97, 'yahoo_snapshot')).toBe(97);
+    expect(normalizeProfitGrowthPct(97, 'screener')).toBe(97);
     expect(normalizeProfitGrowthPct(null, 'yahoo_annual')).toBeNull();
     expect(normalizeProfitGrowthPct(Number.NaN, 'screener')).toBeNull();
   });
