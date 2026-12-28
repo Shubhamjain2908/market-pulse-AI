@@ -108,7 +108,7 @@ export function getPrevClose(
   return row?.close;
 }
 
-export function hasCorporateActionInRange(
+export function hasSplitInRange(
   symbol: string,
   afterExclusive: string,
   beforeInclusive: string,

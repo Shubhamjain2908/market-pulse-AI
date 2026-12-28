@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { closeDb, getDb, migrate } from '../../src/db/index.js';
-import { hasCorporateActionInRange, insertPaperTradeIfAbsent } from '../../src/db/queries.js';
+import { hasSplitInRange, insertPaperTradeIfAbsent } from '../../src/db/queries.js';
 import { applyCorporateActionsFromYahooSplits } from '../../src/ingestors/corporate-actions.js';
 
 describe('ingestors/corporate-actions', () => {
@@ -145,7 +145,52 @@ describe('ingestors/corporate-actions', () => {
     db.close();
   });
 
-  it('hasCorporateActionInRange ignores dividend rows and matches split rows', () => {
+  it('leaves brackets and audit notes unchanged when source_date equals ex_date', async () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+
+    insertPaperTradeIfAbsent(
+      {
+        symbol: 'SPLT3',
+        signalType: 'AI_PICK',
+        sourceDate: '2024-10-28',
+        entryPrice: 100,
+        stopLoss: 90,
+        target: 120,
+        timeHorizon: 'medium',
+        maxHoldDays: 90,
+      },
+      db,
+    );
+    const tradeId = (
+      db.prepare('SELECT id FROM paper_trades WHERE symbol = ?').get('SPLT3') as { id: number }
+    ).id;
+
+    const exMs = new Date('2024-10-28T12:00:00+05:30').getTime();
+    const fetchSplitHistory = async () => [{ date: exMs, numerator: 2, denominator: 1 }];
+
+    const r = await applyCorporateActionsFromYahooSplits(db, {
+      refDate: '2024-11-01',
+      fetchSplitHistory,
+    });
+    expect(r.splitsApplied).toBe(1);
+
+    const pt = db
+      .prepare('SELECT entry_price, stop_loss, target FROM paper_trades WHERE id = ?')
+      .get(tradeId) as { entry_price: number; stop_loss: number; target: number };
+    expect(pt).toEqual({ entry_price: 100, stop_loss: 90, target: 120 });
+
+    const notes = (
+      db.prepare('SELECT notes FROM trailing_stop_log WHERE trade_id = ?').get(tradeId) as
+        | { notes: string | null }
+        | undefined
+    )?.notes;
+    expect(notes ?? null).toBeNull();
+
+    db.close();
+  });
+
+  it('hasSplitInRange ignores dividend rows and matches split rows', () => {
     const db = getDb({ path: dbPath });
     migrate(db);
 
@@ -153,13 +198,13 @@ describe('ingestors/corporate-actions', () => {
       `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
        VALUES ('DIV', '2026-05-05', 'dividend', 1, 'yahoo')`,
     ).run();
-    expect(hasCorporateActionInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(false);
+    expect(hasSplitInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(false);
 
     db.prepare(
       `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
        VALUES ('DIV', '2026-05-05', 'split', 2, 'yahoo')`,
     ).run();
-    expect(hasCorporateActionInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(true);
+    expect(hasSplitInRange('DIV', '2026-05-01', '2026-05-06', db)).toBe(true);
 
     db.close();
   });

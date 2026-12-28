@@ -7,7 +7,7 @@ import {
   getDb,
   getPrevClose,
   getRecentQuotes,
-  hasCorporateActionInRange,
+  hasSplitInRange,
   migrate,
   upsertQuotes,
 } from '../../src/db/index.js';
@@ -60,7 +60,7 @@ describe('db/queries - quotes upsert', () => {
   });
 });
 
-describe('db/queries - getPrevClose and hasCorporateActionInRange', () => {
+describe('db/queries - getPrevClose and hasSplitInRange', () => {
   let dbPath: string;
 
   beforeEach(() => {
@@ -109,25 +109,25 @@ describe('db/queries - getPrevClose and hasCorporateActionInRange', () => {
     db.close();
   });
 
-  it('hasCorporateActionInRange is true when ex_date falls in range', () => {
+  it('hasSplitInRange is true when ex_date falls in range', () => {
     const db = getDb({ path: dbPath });
     migrate(db);
     db.prepare(
       `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
        VALUES (?, ?, 'split', 2, 'test')`,
     ).run('SPLITCO', '2026-07-03');
-    expect(hasCorporateActionInRange('SPLITCO', '2026-07-01', '2026-07-05', db)).toBe(true);
+    expect(hasSplitInRange('SPLITCO', '2026-07-01', '2026-07-05', db)).toBe(true);
     db.close();
   });
 
-  it('hasCorporateActionInRange is false when ex_date is outside range', () => {
+  it('hasSplitInRange is false when ex_date is outside range', () => {
     const db = getDb({ path: dbPath });
     migrate(db);
     db.prepare(
       `INSERT INTO corporate_actions (symbol, ex_date, type, factor, source)
        VALUES (?, ?, 'split', 2, 'test')`,
     ).run('SPLITCO', '2026-07-10');
-    expect(hasCorporateActionInRange('SPLITCO', '2026-07-01', '2026-07-05', db)).toBe(false);
+    expect(hasSplitInRange('SPLITCO', '2026-07-01', '2026-07-05', db)).toBe(false);
     db.close();
   });
 });
