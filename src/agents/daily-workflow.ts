@@ -243,27 +243,40 @@ export async function runDailyWorkflow(
       });
     }
 
+    // The daily delivery file is published after the session closes. The 06:20
+    // Decision Run must request the previous completed session; the EOD run can
+    // request the current session. An unavailable file fails the warn stage.
+    const deliveryDate = admitNew
+      ? (previousOpenTradingDay(date) ?? date)
+      : (lastOpenOnOrBefore(date) ?? date);
     const nseDeliveryStage = await runStage({
       db,
       runDate,
       stage: 'nse-delivery',
       policy: 'warn',
-      work: () => ingestNseDelivery({ date, db }),
+      work: async () => {
+        const result = await ingestNseDelivery({ date: deliveryDate, db });
+        if (result.failed) {
+          throw new Error(
+            `NSE delivery unavailable for ${result.date}${result.error ? `: ${result.error}` : ''}`,
+          );
+        }
+        return result;
+      },
       metadata: (result) => ({
+        date: result.date,
         rowsFetched: result.rowsFetched,
         written: result.written,
         skippedNotTracked: result.skippedNotTracked,
-        failed: result.failed,
+        skippedDateMismatch: result.skippedDateMismatch,
       }),
     });
     if (!nseDeliveryStage.ok) {
       log.warn(
-        { err: nseDeliveryStage.message },
-        'nse delivery ingest failed; continuing workflow',
+        { err: nseDeliveryStage.message, deliveryDate },
+        'nse delivery ingest unavailable; continuing workflow',
       );
       warnings.push({ category: 'NSE delivery', message: nseDeliveryStage.message });
-    } else if (nseDeliveryStage.result.failed) {
-      log.warn({ date }, 'nse delivery file unavailable; continuing without fresh delivery data');
     }
 
     const corporateActionsStage = await runStage({

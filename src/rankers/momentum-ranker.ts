@@ -10,7 +10,6 @@ import { deleteMomentumRankSignals, getDb, upsertSignals } from '../db/index.js'
 import { mean } from '../enrichers/technical/indicators.js';
 import { child } from '../logger.js';
 import type { Signal } from '../types/domain.js';
-import { isIlliquidByTurnover } from '../utils/liquidity.js';
 
 const log = child({ component: 'momentum-ranker' });
 
@@ -209,17 +208,10 @@ export function runMomentumRanker(opts: {
 
   let universe = (opts.universe ?? getMomentumUniverseSymbols()).map((s) => s.toUpperCase());
   universe = [...new Set(universe)].sort((a, b) => a.localeCompare(b));
-  const illiquid = new Set(universe.filter((sym) => isIlliquidByTurnover(sym, asOf, db)));
-  log.info(
-    { asOf, universeSize: universe.length, illiquidExcluded: illiquid.size },
-    'momentum ranker: liquidity hygiene applied (<5 Cr 20d median turnover excluded)',
-  );
-
   const factorMap = loadFactorSnapshots(universe, asOf, db);
   const fundMap = loadLatestFundamentals(universe, asOf, db);
 
   const eligible = universe.filter((sym) => {
-    if (illiquid.has(sym)) return false;
     const m = factorMap.get(sym)?.mom121;
     return m != null && Number.isFinite(m);
   });

@@ -3,31 +3,31 @@
  *   delivery_pct_20d_avg — average DELIV_PER over the last 20 sessions
  *   delivery_spike       — 1 when latest DELIV_PER >= 1.5 × 20d average
  *   turnover_20d_cr      — median 20d turnover in crore (TURNOVER_LACS / 100)
+ *
+ * Uses the bounded/fresh/coverage-checked window shared with liquidity
+ * hygiene; stale or under-covered symbols emit no signals (fail open).
  */
 
 import type { Database as DatabaseType } from 'better-sqlite3';
 import { getDb, upsertSignals } from '../db/index.js';
 import { child } from '../logger.js';
 import type { Signal } from '../types/domain.js';
+import {
+  DELIVERY_LOOKBACK_SESSIONS,
+  loadDeliveryWindow,
+  MIN_DELIVERY_COVERAGE,
+  median,
+} from '../utils/liquidity.js';
 
 const log = child({ component: 'delivery-signals' });
 
 export const DELIVERY_SIGNAL_SOURCE = 'delivery' as const;
 export const DELIVERY_SPIKE_RATIO = 1.5;
-export const DELIVERY_LOOKBACK_SESSIONS = 20;
+export { DELIVERY_LOOKBACK_SESSIONS };
 
 export interface DeliverySignalsStats {
   symbolsProcessed: number;
   signalsWritten: number;
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[mid] ?? 0;
-  const a = sorted[mid - 1] ?? 0;
-  const b = sorted[mid] ?? 0;
-  return (a + b) / 2;
 }
 
 export function enrichDeliverySignals(
@@ -36,23 +36,12 @@ export function enrichDeliverySignals(
   db: DatabaseType = getDb(),
 ): DeliverySignalsStats {
   const stats: DeliverySignalsStats = { symbolsProcessed: 0, signalsWritten: 0 };
-  const rowsStmt = db.prepare(`
-    SELECT date, turnover_lacs AS turnoverLacs, deliv_per AS delivPer
-    FROM nse_delivery
-    WHERE symbol = ? AND date <= ?
-    ORDER BY date DESC
-    LIMIT ?
-  `);
   const out: Signal[] = [];
 
   for (const rawSym of symbols) {
     const symbol = rawSym.toUpperCase();
-    const rows = rowsStmt.all(symbol, date, DELIVERY_LOOKBACK_SESSIONS) as Array<{
-      date: string;
-      turnoverLacs: number | null;
-      delivPer: number | null;
-    }>;
-    if (rows.length === 0) continue;
+    const { rows, fresh } = loadDeliveryWindow(symbol, date, db);
+    if (rows.length === 0 || !fresh) continue;
     stats.symbolsProcessed++;
 
     const delivVals = rows
@@ -62,7 +51,7 @@ export function enrichDeliverySignals(
       .map((r) => r.turnoverLacs)
       .filter((v): v is number => v != null && Number.isFinite(v));
 
-    if (delivVals.length > 0) {
+    if (delivVals.length >= MIN_DELIVERY_COVERAGE) {
       const avg = delivVals.reduce((s, v) => s + v, 0) / delivVals.length;
       out.push({
         symbol,
@@ -82,14 +71,17 @@ export function enrichDeliverySignals(
         });
       }
     }
-    if (turnoverVals.length > 0) {
-      out.push({
-        symbol,
-        date,
-        name: 'turnover_20d_cr',
-        value: median(turnoverVals) / 100,
-        source: DELIVERY_SIGNAL_SOURCE,
-      });
+    if (turnoverVals.length >= MIN_DELIVERY_COVERAGE) {
+      const med = median(turnoverVals);
+      if (med != null) {
+        out.push({
+          symbol,
+          date,
+          name: 'turnover_20d_cr',
+          value: med / 100,
+          source: DELIVERY_SIGNAL_SOURCE,
+        });
+      }
     }
   }
 

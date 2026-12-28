@@ -96,6 +96,29 @@ describe('ingestors/nse-delivery', () => {
     const r = await ingestNseDelivery({ date: '2026-12-27', db, fetchImpl });
     expect(r.failed).toBe(true);
     expect(r.written).toBe(0);
+    expect(r.error).toContain('404');
+    db.close();
+  });
+
+  it('rejects CSV rows whose DATE1 does not match the requested session', async () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+
+    const staleCsv = CSV.replaceAll('28-Dec-2026', '01-Jan-2025');
+    const fetchImpl = (async () =>
+      ({ ok: true, status: 200, text: async () => staleCsv }) as Response) as typeof fetch;
+    const r = await ingestNseDelivery({
+      date: '2026-12-28',
+      db,
+      fetchImpl,
+      trackedSymbols: ['INFY'],
+    });
+    expect(r.failed).toBe(true);
+    expect(r.written).toBe(0);
+    expect(r.skippedDateMismatch).toBeGreaterThan(0);
+    expect(r.error).toContain('DATE1 mismatch');
+    const count = db.prepare('SELECT COUNT(*) AS c FROM nse_delivery').get() as { c: number };
+    expect(count.c).toBe(0);
     db.close();
   });
 });

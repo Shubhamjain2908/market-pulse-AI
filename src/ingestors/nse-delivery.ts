@@ -40,7 +40,10 @@ export interface IngestNseDeliveryResult {
   rowsFetched: number;
   written: number;
   skippedNotTracked: number;
+  skippedDateMismatch: number;
   failed: boolean;
+  /** Human-readable reason when `failed` is true. */
+  error?: string;
 }
 
 const MONTHS: Record<string, string> = {
@@ -138,6 +141,7 @@ export async function ingestNseDelivery(
     rowsFetched: 0,
     written: 0,
     skippedNotTracked: 0,
+    skippedDateMismatch: 0,
     failed: false,
   };
 
@@ -145,6 +149,7 @@ export async function ingestNseDelivery(
   if (!dateMatch) {
     log.warn({ date }, 'nse delivery ingest skipped: invalid ISO date');
     result.failed = true;
+    result.error = `invalid ISO date: ${date}`;
     return result;
   }
   const ddmmyyyy = `${dateMatch[3]}${dateMatch[2]}${dateMatch[1]}`;
@@ -161,26 +166,42 @@ export async function ingestNseDelivery(
       log.warn(
         { date, url, status: res.status },
         res.status === 404
-          ? 'nse delivery file not published (holiday or not yet uploaded) — skipping'
-          : 'nse delivery fetch failed — skipping',
+          ? 'nse delivery file unavailable (HTTP 404: holiday or not yet uploaded)'
+          : `nse delivery fetch failed (HTTP ${res.status})`,
       );
       result.failed = true;
+      result.error = res.status === 404 ? 'HTTP 404: file not published' : `HTTP ${res.status}`;
       return result;
     }
     csv = await res.text();
   } catch (err) {
-    log.warn({ date, err: (err as Error).message }, 'nse delivery fetch failed — skipping');
+    log.warn({ date, err: (err as Error).message }, 'nse delivery fetch failed');
     result.failed = true;
+    result.error = (err as Error).message;
     return result;
   }
 
   const parsed = parseNseBhavdataCsv(csv);
   result.rowsFetched = parsed.length;
+  const sessionRows = parsed.filter((r) => r.date === date);
+  const dateMismatch = parsed.length - sessionRows.length;
+  if (dateMismatch > 0) {
+    log.warn(
+      { date, dateMismatch },
+      'nse delivery rows rejected: DATE1 does not match the requested session',
+    );
+    result.skippedDateMismatch = dateMismatch;
+  }
+  if (parsed.length > 0 && sessionRows.length === 0) {
+    result.failed = true;
+    result.error = `DATE1 mismatch for all ${parsed.length} rows (requested ${date})`;
+    return result;
+  }
   const tracked = opts.trackedSymbols
     ? new Set([...opts.trackedSymbols].map((s) => s.toUpperCase()))
     : loadTrackedSymbols(db);
-  const rows = parsed.filter((r) => tracked.has(r.symbol));
-  result.skippedNotTracked = parsed.length - rows.length;
+  const rows = sessionRows.filter((r) => tracked.has(r.symbol));
+  result.skippedNotTracked = sessionRows.length - rows.length;
 
   const upsert = db.prepare(`
     INSERT INTO nse_delivery (symbol, date, ttl_trd_qnty, turnover_lacs, deliv_qty, deliv_per)
