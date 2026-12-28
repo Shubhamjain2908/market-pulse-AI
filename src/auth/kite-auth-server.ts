@@ -7,6 +7,7 @@ import { config } from '../config/env.js';
 import { PROJECT_DOTENV_PATH, PROJECT_ROOT } from '../config/project-paths.js';
 import { MARKET_TIMEZONE } from '../constants.js';
 import { closeDb, getDb, migrate } from '../db/index.js';
+import { upsertKiteAccessToken } from '../db/queries.js';
 import { isoDateIst } from '../ingestors/base/dates.js';
 import { upsertEnvVar } from '../ingestors/kite/auth.js';
 import { KiteClient } from '../ingestors/kite/client.js';
@@ -301,20 +302,6 @@ app.get('/auth/snapshot/logs', (req, res) => {
   res.type('text/plain').send(`${matched.slice(-tail).join('\n')}\n`);
 });
 
-function upsertKiteAccessToken(token: string): void {
-  getDb()
-    .prepare(
-      `
-      INSERT INTO config (key, value, updated_at)
-      VALUES ('kite_access_token', ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value,
-        updated_at = CURRENT_TIMESTAMP
-    `,
-    )
-    .run(token);
-}
-
 function maskToken(token: string): string {
   if (token.length <= 8) return token;
   return `${token.slice(0, 4)}...${token.slice(-4)}`;
@@ -547,10 +534,8 @@ function startKiteAutoLoginCrons(): Cron[] {
   ];
   const jobs = schedules.map(
     ({ expr, tag }) =>
-      new Cron(
-        expr,
-        { timezone: MARKET_TIMEZONE, protect: true },
-        () => void runScheduledKiteAutoLogin(tag),
+      new Cron(expr, { timezone: MARKET_TIMEZONE, protect: true }, () =>
+        runScheduledKiteAutoLogin(tag),
       ),
   );
   log.info(
