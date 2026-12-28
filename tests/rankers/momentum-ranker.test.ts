@@ -9,6 +9,7 @@ import {
   quantileSorted,
   runMomentumRanker,
 } from '../../src/rankers/momentum-ranker.js';
+import { normalizeProfitGrowthPct } from '../../src/utils/fundamentals-units.js';
 
 describe('rankers/momentum-ranker helpers', () => {
   it('quantileSorted interpolates at q=0.75', () => {
@@ -25,6 +26,60 @@ describe('rankers/momentum-ranker helpers', () => {
     expect(z[2]).toBe(0);
     expect(z[0]).toBeLessThan(0);
     expect(z[1]).toBeGreaterThan(0);
+  });
+
+  it('normalizeProfitGrowthPct scales only yahoo_annual by 100', () => {
+    expect(normalizeProfitGrowthPct(-0.08, 'yahoo_annual')).toBeCloseTo(-8, 10);
+    expect(normalizeProfitGrowthPct(-8, 'screener')).toBe(-8);
+    expect(normalizeProfitGrowthPct(-0.04, 'yahoo_snapshot')).toBe(-0.04);
+    // Mixed snapshot provenance: percentage-point rows must not be scaled.
+    expect(normalizeProfitGrowthPct(97, 'yahoo_snapshot')).toBe(97);
+    expect(normalizeProfitGrowthPct(97, 'screener')).toBe(97);
+    expect(normalizeProfitGrowthPct(null, 'yahoo_annual')).toBeNull();
+    expect(normalizeProfitGrowthPct(Number.NaN, 'screener')).toBeNull();
+  });
+
+  const flagOpts = {
+    z1: 1.0,
+    netProfitTtm: 100,
+    falseFlagZThreshold: 0.674,
+    epsThreshold: -5,
+  };
+
+  it('isMomentumFalseFlag catches screener -8 and normalized yahoo_annual -0.08', () => {
+    expect(
+      isMomentumFalseFlag({
+        ...flagOpts,
+        profitGrowthYoy: normalizeProfitGrowthPct(-8, 'screener'),
+      }),
+    ).toBe(true);
+    expect(
+      isMomentumFalseFlag({
+        ...flagOpts,
+        profitGrowthYoy: normalizeProfitGrowthPct(-0.08, 'yahoo_annual'),
+      }),
+    ).toBe(true);
+    expect(
+      isMomentumFalseFlag({
+        ...flagOpts,
+        profitGrowthYoy: normalizeProfitGrowthPct(-0.04, 'yahoo_snapshot'),
+      }),
+    ).toBe(false);
+  });
+
+  it('isMomentumFalseFlag respects boundary values and null inputs', () => {
+    expect(isMomentumFalseFlag({ ...flagOpts, profitGrowthYoy: -5 })).toBe(false);
+    expect(isMomentumFalseFlag({ ...flagOpts, z1: 0.674, profitGrowthYoy: -8 })).toBe(false);
+    expect(isMomentumFalseFlag({ ...flagOpts, profitGrowthYoy: null })).toBe(false);
+    expect(
+      isMomentumFalseFlag({
+        z1: 1.0,
+        profitGrowthYoy: 13,
+        netProfitTtm: -100,
+        falseFlagZThreshold: 0.674,
+        epsThreshold: -5,
+      }),
+    ).toBe(true);
   });
 
   it('isMomentumFalseFlag fires on loss-making TTM despite positive YoY (IDEA-like)', () => {
@@ -128,6 +183,49 @@ describe('rankers/momentum-ranker integration', () => {
       .get(asOf) as { c: number };
     expect(nopeRank.c).toBe(0);
 
+    db.close();
+  });
+
+  it('normalizes yahoo_annual fraction before z-score and false-flag', () => {
+    const db = getDb({ path: dbPath });
+    migrate(db);
+    const asOf = '2026-06-13';
+    const universe = ['AAA', 'BBB', 'CCC', 'DDD'];
+
+    const insSig = db.prepare(`
+      INSERT INTO signals (symbol, date, name, value, source)
+      VALUES (?, ?, ?, ?, 'test')
+    `);
+    const insFund = db.prepare(`
+      INSERT INTO fundamentals (
+        symbol, as_of, profit_growth_yoy, net_profit_ttm, source
+      ) VALUES (?, ?, ?, ?, ?)
+    `);
+
+    const factorRows: Array<[string, number, number, number]> = [
+      ['AAA', 0.6, 1, 0],
+      ['BBB', 0.2, 1, 0],
+      ['CCC', 0.15, 1, 0],
+      ['DDD', 0.1, 1, 0],
+    ];
+    for (const [sym, mom121, rs, bo] of factorRows) {
+      insSig.run(sym, asOf, 'mom_12_1_return', mom121);
+      insSig.run(sym, asOf, 'mom_relative_strength_ba', rs);
+      insSig.run(sym, asOf, 'mom_volume_breakout_flag', bo);
+    }
+
+    insFund.run('AAA', asOf, -0.08, 100, 'yahoo_annual');
+    insFund.run('BBB', asOf, -0.04, 100, 'yahoo_snapshot');
+    insFund.run('CCC', asOf, 10, 100, 'screener');
+    insFund.run('DDD', asOf, 10, 100, 'screener');
+
+    const result = runMomentumRanker({ asOf, universe, db });
+    const aaa = result.ranked.find((r) => r.symbol === 'AAA');
+    const bbb = result.ranked.find((r) => r.symbol === 'BBB');
+    expect(aaa?.factor2Raw).toBeCloseTo(-8, 10);
+    expect(aaa?.falseFlag).toBe(true);
+    expect(bbb?.factor2Raw).toBeCloseTo(-0.04, 10);
+    expect(bbb?.falseFlag).toBe(false);
     db.close();
   });
 

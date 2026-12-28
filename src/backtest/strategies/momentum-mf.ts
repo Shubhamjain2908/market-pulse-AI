@@ -29,6 +29,7 @@ import { NIFTY_BENCHMARK_SYMBOL } from '../../market/benchmarks.js';
 import { addCalendarDaysIst, lastOpenOnOrBefore } from '../../market/trading-days.js';
 import { buildTradingDayIndex } from '../../scripts/evaluate-trades.js';
 import type { Regime } from '../../types/regime.js';
+import { normalizeProfitGrowthPct } from '../../utils/fundamentals-units.js';
 import { scoreMomentumFromFactorRows } from '../momentum-inmemory-rank.js';
 import { initLongTrailState, type LongTrailState, stepLongPositionOneBar } from '../position.js';
 import { loadOhlcvMap } from '../quotes-loader.js';
@@ -146,7 +147,8 @@ function loadFundamentalsMap(
       `
       SELECT f.symbol AS symbol,
              f.profit_growth_yoy AS profit_growth_yoy,
-             f.net_profit_ttm AS net_profit_ttm
+             f.net_profit_ttm AS net_profit_ttm,
+             f.source AS source
       FROM fundamentals f
       INNER JOIN (
         SELECT symbol, MAX(as_of) AS mx
@@ -161,15 +163,15 @@ function loadFundamentalsMap(
     symbol: string;
     profit_growth_yoy: number | null;
     net_profit_ttm: number | null;
+    source: string | null;
   }>;
   for (const sym of universe) {
     out.set(sym.toUpperCase(), { profitGrowthYoy: null, netProfitTtm: null });
   }
   for (const r of rows) {
-    const pg = r.profit_growth_yoy;
     const np = r.net_profit_ttm;
     out.set(r.symbol.toUpperCase(), {
-      profitGrowthYoy: pg != null && Number.isFinite(pg) ? pg : null,
+      profitGrowthYoy: normalizeProfitGrowthPct(r.profit_growth_yoy, r.source),
       netProfitTtm: np != null && Number.isFinite(np) ? np : null,
     });
   }
