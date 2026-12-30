@@ -26,7 +26,8 @@ export interface PortfolioHoldingRow {
   dayChange?: number | null;
   dayChangePct?: number | null;
   product?: string | null;
-  source: 'kite' | 'manual';
+  /** 'kite' | 'groww' | 'indmoney' | 'manual' | merged like 'kite+indmoney'. */
+  source: string;
   raw?: string | null;
 }
 

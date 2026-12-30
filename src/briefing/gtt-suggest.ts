@@ -160,9 +160,9 @@ export function buildGttTickets(date: string, db: DatabaseType = getDb()): GttSu
       );
     }
     if (holdings.has(symbol)) {
-      notes.push('Already in Kite holdings — prefer protective SELL GTT, not a new BUY');
+      notes.push('Already in broker holdings — prefer protective SELL GTT, not a new BUY');
     } else {
-      notes.push('Not in latest Kite holdings snapshot — paper long only until you buy CNC');
+      notes.push('Not in latest broker holdings snapshot — paper long only until you buy CNC');
     }
 
     tickets.push({

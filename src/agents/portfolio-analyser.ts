@@ -349,8 +349,8 @@ export async function analysePortfolio(
 
   const holdingsAsOf = filtered[0]?.asOf;
   const expectedSession = expectedPortfolioSessionDate(date);
-  const hasKiteHolding = filtered.some((h) => h.source === 'kite');
-  if (hasKiteHolding && holdingsAsOf && holdingsAsOf < expectedSession) {
+  const hasBrokerHolding = filtered.some((h) => h.source !== 'manual');
+  if (hasBrokerHolding && holdingsAsOf && holdingsAsOf < expectedSession) {
     const rows = buildStaleKiteHoldingsRows(filtered, date, holdingsAsOf);
     upsertPortfolioAnalysis(rows, db);
     log.warn(
@@ -362,7 +362,7 @@ export async function analysePortfolio(
         analysisDate: date,
         symbolCount: filtered.length,
       },
-      'STALE_HOLDINGS: Kite portfolio snapshot is older than the expected NSE session; skipped LLM portfolio review',
+      'STALE_HOLDINGS: broker portfolio snapshot is older than the expected NSE session; skipped LLM portfolio review',
     );
     const byAction = empty();
     for (const r of rows) byAction[r.action]++;
@@ -758,7 +758,7 @@ function buildStaleKiteHoldingsRows(
   analysisDate: string,
   asOf: string,
 ): PortfolioAnalysisRow[] {
-  const triggerReason = `STALE_HOLDINGS — Kite token not refreshed. as_of: ${asOf}`;
+  const triggerReason = `STALE_HOLDINGS — broker holdings not refreshed. as_of: ${asOf}`;
   return holdings.map((h) => ({
     symbol: h.symbol,
     date: analysisDate,

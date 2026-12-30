@@ -568,11 +568,12 @@ program
 
 program
   .command('portfolio-sync')
-  .description('sync holdings from Kite (or config/portfolio.json) into the DB')
-  .action(async () => {
+  .description('sync holdings from configured brokers (or config/portfolio.json) into the DB')
+  .option('--dry-run', 'fetch and print holdings without writing the DB')
+  .action(async (opts: { dryRun?: boolean }) => {
     ensureDb();
     const date = optionalCliIsoDate(program.opts().date);
-    const result = await runPortfolioSync({ date });
+    const result = await runPortfolioSync({ date, dryRun: opts.dryRun });
     logger.info(result, 'portfolio sync done');
     closeDb();
   });

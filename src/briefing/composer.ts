@@ -779,10 +779,10 @@ function gatherPortfolio(date: string, db: DatabaseType): PortfolioSummary | und
 
   const expectedSession = lastOpenOnOrBefore(date) ?? date;
   const snapAsOf = holdings[0]?.asOf;
-  const hasKiteHolding = holdings.some((h) => h.source === 'kite');
-  const staleHoldings = Boolean(hasKiteHolding && snapAsOf && snapAsOf < expectedSession);
+  const hasBrokerHolding = holdings.some((h) => h.source !== 'manual');
+  const staleHoldings = Boolean(hasBrokerHolding && snapAsOf && snapAsOf < expectedSession);
   const staleHoldingsWarning = staleHoldings
-    ? `Holdings snapshot as_of ${snapAsOf} is before the expected session ${expectedSession} (IST). Refresh your Kite token and portfolio sync — AI per-name review was skipped.`
+    ? `Holdings snapshot as_of ${snapAsOf} is before the expected session ${expectedSession} (IST). Refresh your broker token and portfolio sync — AI per-name review was skipped.`
     : undefined;
 
   return {
@@ -791,7 +791,7 @@ function gatherPortfolio(date: string, db: DatabaseType): PortfolioSummary | und
     totalPnlPct,
     dayChange: hasDayChange ? dayChangeAbs : null,
     dayChangePct,
-    source: (holdings[0]?.source as 'kite' | 'manual') ?? 'manual',
+    source: holdings[0]?.source ?? 'manual',
     positions,
     riskRollup,
     staleHoldingsWarning,

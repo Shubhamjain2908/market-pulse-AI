@@ -429,6 +429,50 @@ If you'd rather skip Kite entirely, leave `PORTFOLIO_SOURCE=manual` (the
 default) and edit `config/portfolio.json`. Same downstream output —
 just no live LTPs or day-change tracking.
 
+### Multi-broker holdings (`kite`, `groww`, `indmoney`, `manual`)
+
+Set `PORTFOLIO_SOURCES=kite,groww,indmoney` (comma list). Empty or missing
+falls back to `PORTFOLIO_SOURCE`. Holdings from all brokers are merged by
+symbol (qty summed, avgPrice weighted) and written as one snapshot. If any
+broker fails, the whole sync fails and the old snapshot stays in place
+(fail-closed — a half-synced book never triggers false TRIM/EXIT calls).
+
+1. Add broker keys to `.env`:
+   ```
+   PORTFOLIO_SOURCES=kite,groww,indmoney
+   GROWW_ACCESS_TOKEN=...            # or GROWW_API_KEY + GROWW_TOTP_SECRET
+   INDMONEY_ACCESS_TOKEN=...         # or INDMONEY_CLIENT_ID + INDMONEY_MPIN + INDMONEY_TOTP_SECRET
+   ```
+   A static access token is the simplest test path. Generate it on the
+   broker dashboard (Groww Cloud API keys page / INDstocks access-tokens page).
+2. Test the connections without writing the DB:
+   ```
+   pnpm cli portfolio-sync --dry-run
+   ```
+   This prints each broker's fetched rows and the merged result. Check the
+   log line `broker holdings fetched` per source and the `portfolio sync dry-run`
+   row list. Run it once per broker to isolate failures.
+3. Run the real sync:
+   ```
+   pnpm cli portfolio-sync
+   ```
+4. Check the snapshot:
+   ```
+   sqlite3 data/market-pulse.db "SELECT symbol, qty, avg_price, source FROM portfolio_holdings WHERE as_of = (SELECT MAX(as_of) FROM portfolio_holdings);"
+   ```
+
+Notes:
+- **Groww:** TOTP flow may need daily approval on the Groww Cloud API keys
+  page. Verify with one live call (`GROWW_ACCESS_TOKEN` is the unattended path).
+  Also confirm on the real account whether `quantity` already includes
+  `t1_quantity`.
+- **INDmoney:** TOTP tokens last until 07:00 IST; a new token kills the previous
+  one; 1 token per 60s; 5 wrong TOTP codes lock the account for 15 minutes.
+  The client never retries token generation. Register the VM's static IP at
+  `indstocks.com/app/api-trading/access-tokens`.
+- **Kite:** qty still uses `quantity` only (T1 excluded), so today's numbers do
+  not change.
+
 ### Intraday scanning (`mp scan`)
 
 `pnpm cli scan` does a one-shot Kite quote fetch for the union of your
