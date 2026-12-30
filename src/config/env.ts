@@ -22,7 +22,7 @@ if (dotenvPath) {
   loadDotenv();
 }
 
-const EnvSchema = z.object({
+const BaseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   TZ: z.string().default('Asia/Kolkata'),
@@ -72,8 +72,23 @@ const EnvSchema = z.object({
   /** Must match the redirect URL registered in your Kite Connect app. */
   KITE_REDIRECT_URL: z.string().url().optional(),
   KITE_AUTO_LOGIN_HEADLESS: z.enum(['true', 'false']).default('true'),
-  /** Where to source portfolio holdings: manual JSON or live from Kite. */
-  PORTFOLIO_SOURCE: z.enum(['manual', 'kite']).default('manual'),
+  /**
+   * Portfolio holdings sources: one broker or a comma list
+   * (e.g. `kite`, `kite,groww,indmoney`). Default `manual`.
+   */
+  PORTFOLIO_SOURCES: z.string().default('manual'),
+
+  GROWW_API_KEY: z.string().optional(),
+  GROWW_TOTP_SECRET: z.string().optional(),
+  GROWW_ACCESS_TOKEN: z.string().optional(),
+  GROWW_API_BASE: z.string().url().default('https://api.groww.in'),
+
+  INDMONEY_CLIENT_ID: z.string().optional(),
+  INDMONEY_MPIN: z.string().optional(),
+  INDMONEY_TOTP_SECRET: z.string().optional(),
+  INDMONEY_ACCESS_TOKEN: z.string().optional(),
+  INDMONEY_AUTH_BASE: z.string().url().default('https://api.indmoney.com'),
+  INDMONEY_API_BASE: z.string().url().default('https://api.indstocks.com'),
 
   NEWS_API_KEY: z.string().optional(),
 
@@ -162,7 +177,40 @@ const EnvSchema = z.object({
   SCREENER_MAX_RETRIES: z.coerce.number().int().min(1).max(10).default(5),
 });
 
+const EnvSchema = BaseEnvSchema.superRefine((env, ctx) => {
+  try {
+    resolvePortfolioSources(env);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PORTFOLIO_SOURCES'],
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
 export type Env = z.infer<typeof EnvSchema>;
+
+export const PORTFOLIO_SOURCE_VALUES = ['manual', 'kite', 'groww', 'indmoney'] as const;
+export type PortfolioSource = (typeof PORTFOLIO_SOURCE_VALUES)[number];
+
+/** Parse PORTFOLIO_SOURCES (single broker or comma list). */
+export function resolvePortfolioSources(cfg: { PORTFOLIO_SOURCES?: string }): PortfolioSource[] {
+  const raw = cfg.PORTFOLIO_SOURCES?.trim() ?? '';
+  if (!raw) return ['manual'];
+  const seen = new Set<PortfolioSource>();
+  for (const part of raw.split(',')) {
+    const value = part.trim().toLowerCase();
+    if (!value) continue;
+    if (!(PORTFOLIO_SOURCE_VALUES as readonly string[]).includes(value)) {
+      throw new Error(
+        `Invalid PORTFOLIO_SOURCES entry '${value}'. Allowed: ${PORTFOLIO_SOURCE_VALUES.join(', ')}`,
+      );
+    }
+    seen.add(value as PortfolioSource);
+  }
+  return seen.size > 0 ? [...seen] : ['manual'];
+}
 
 function loadEnv(): Env {
   const parsed = EnvSchema.safeParse(process.env);

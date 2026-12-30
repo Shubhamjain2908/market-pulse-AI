@@ -296,8 +296,8 @@ Three places, in order of precedence:
    - [`momentum-config.json`](config/momentum-config.json) — momentum strategy id, regime gate, portfolio slots, exit rank threshold, factor weights, blackout / sector caps, position sizing (`atr_multiplier` **2.5**, `lock_in_threshold_pct` **18**, `tightened_multiplier` **1.5** — shared by live evaluate, momentum rebalance, and backtest defaults)
    - [`momentum-universe.json`](config/momentum-universe.json) — bucketed symbol union for the momentum ranker (~180-name screenable list: watchlist ∪ Nifty 100 ∪ Midcap 50). Reconstitute from NSE `ind_nifty100list.csv` / `ind_niftymidcap50list.csv` after each Mar/Sep index reconstitution; do not wire midcap_150/smallcap_250 into the loader.
    - [`portfolio.json`](config/portfolio.json) — manual holdings, used
-     when `PORTFOLIO_SOURCE=manual`. Live Kite sync is the default in
-     Phase 5 (`PORTFOLIO_SOURCE=kite`); the analyser doesn't care which
+     when `PORTFOLIO_SOURCES=manual`. Live Kite sync is the default in
+     Phase 5 (`PORTFOLIO_SOURCES=kite`); the analyser doesn't care which
      source produced the rows.
 3. **CLI flags** — per-invocation overrides like `-d` or `--delivery`.
 
@@ -383,7 +383,7 @@ To enable it:
 2. Fill these into `.env`:
    ```
    MARKET_DATA_PROVIDER=kite   # live portfolio/LTP only; daily ingest stays on Yahoo/NSE/Screener/RSS
-   PORTFOLIO_SOURCE=kite
+   PORTFOLIO_SOURCES=kite
    KITE_API_KEY=...
    KITE_API_SECRET=...
    ```
@@ -425,9 +425,108 @@ To enable it:
    scheduler keeps running. Fall back to `pnpm kite-login` manually if
    auto-login fails.
 
-If you'd rather skip Kite entirely, leave `PORTFOLIO_SOURCE=manual` (the
+If you'd rather skip Kite entirely, leave `PORTFOLIO_SOURCES=manual` (the
 default) and edit `config/portfolio.json`. Same downstream output —
 just no live LTPs or day-change tracking.
+
+### Multi-broker holdings (`kite`, `groww`, `indmoney`, `manual`)
+
+Set `PORTFOLIO_SOURCES=kite,groww,indmoney` (one broker or a comma list;
+default `manual`). Holdings from all brokers are merged by
+symbol (qty summed, avgPrice weighted) and written as one snapshot.
+Sync is fail-safe: if one broker fails, the other brokers still update,
+and the failed broker keeps its prior snapshot rows (re-priced from
+`quotes.close`), so holdings never look sold. If every broker fails, no
+snapshot is written and the old one stays in place. The warning names the
+failed sources and the carried-forward rows.
+
+#### One-time credential setup (then hands-free)
+
+Nothing below needs a manual token refresh after setup, except Groww's daily
+approval (see the Groww note). Tokens are minted at sync time by the code.
+
+**Kite** (already automated via PM2 `kite-auth` at 06:10 and 16:20 IST):
+1. Set `KITE_API_KEY`, `KITE_API_SECRET`, `KITE_USER_ID`, `KITE_PASSWORD`,
+   `KITE_TOTP_SECRET`, `KITE_REDIRECT_URL` in `.env`.
+2. Run `pnpm playwright:install` once on the host.
+3. Kite auto-login stores `kite_access_token` in DB before each sync.
+
+**INDmoney / INDstocks** (TOTP, fully unattended):
+1. Log in to `indstocks.com` and open
+   `https://indstocks.com/app/api-trading/access-tokens`.
+2. Get your MPIN from the INDstocks app (already set). If not set, set it in
+   the app first. A locked MPIN must be reset in the app.
+3. Click **Setup TOTP**. Scan the QR code (or copy the key) into your
+   authenticator app, then submit one code within 5 minutes. The secret is
+   shown only once. The page then shows your **Client ID**.
+4. Set in `.env`:
+   ```
+   INDMONEY_CLIENT_ID=<client id>
+   INDMONEY_MPIN=<mpin>
+   INDMONEY_TOTP_SECRET=<base32 TOTP secret>
+   ```
+   Leave `INDMONEY_ACCESS_TOKEN` empty for automation (a static token expires
+   at 07:00 IST daily).
+5. Every sync calls `POST /generate/token` with MPIN + fresh TOTP and uses the
+   new token. One token per 60s; five wrong TOTPs lock the account for 15 min.
+   The client never retries token generation.
+   Static IP whitelisting on the same page is required only for order
+   placement; read-only holdings work without it.
+
+**Groww** (TOTP call, but check daily-approval rule):
+1. Log in to Groww and open profile → Settings → **Trading APIs** →
+   **Generate API keys** to create an API key. Copy the key.
+2. On the Groww Cloud API keys page, set up the TOTP secret for the key and
+   copy the secret into `GROWW_TOTP_SECRET`.
+3. Set in `.env`:
+   ```
+   GROWW_API_KEY=<api key>
+   GROWW_TOTP_SECRET=<base32 TOTP secret>
+   ```
+   Leave `GROWW_ACCESS_TOKEN` empty for automation (a static token expires at
+   06:00 IST daily).
+4. Groww docs state the API-key/token flows need **daily approval on the
+   Groww Cloud API keys page**. The client calls
+   `POST /v1/token/api/access` (`key_type: totp`) before each sync. If Groww
+   rejects it without manual approval, Groww cannot be fully headless yet —
+   verify with one live call and, if needed, add a Playwright approval job
+   like `kite-auto-login`.
+
+Then add the sources to `.env`:
+```
+PORTFOLIO_SOURCES=kite,groww,indmoney
+```
+
+1. Test the connections without writing the DB:
+   ```
+   pnpm cli portfolio-sync --dry-run
+   ```
+   This prints each broker's fetched rows and the merged result. Check the
+   log line `broker holdings fetched` per source and the `portfolio sync dry-run`
+   row list. Run it once per broker to isolate failures.
+3. Run the real sync:
+   ```
+   pnpm cli portfolio-sync
+   ```
+4. Check the snapshot:
+   ```
+   sqlite3 data/market-pulse.db "SELECT symbol, qty, avg_price, source FROM portfolio_holdings WHERE as_of = (SELECT MAX(as_of) FROM portfolio_holdings);"
+   ```
+
+Notes:
+- **Groww:** verify with one live call whether the TOTP flow really needs daily
+  approval. Also confirm on the real account whether `quantity` already
+  includes `t1_quantity`.
+- **INDmoney:** `total_qty` is T1 + DP holdings. A new token kills the previous
+  one; 1 token per 60s; 5 wrong TOTP codes lock the account for 15 minutes.
+- **Kite:** qty still uses `quantity` only (T1 excluded), so today's numbers do
+  not change.
+- **Schedule:** daily workflow runs `portfolio-sync` at 06:20 IST. Each source
+  mints its token at that moment, so no separate cron is needed for INDmoney
+  or Groww.
+- **Partial failure:** a failed broker's rows are last-known data (its trades
+  since the last good sync are not visible until it recovers). Check the
+  `some brokers failed` warning in the run log.
 
 ### Intraday scanning (`mp scan`)
 

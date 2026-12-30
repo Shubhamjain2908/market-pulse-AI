@@ -121,11 +121,11 @@ export interface PortfolioSummary {
   totalPnlPct: number;
   dayChange: number | null;
   dayChangePct: number | null;
-  source: 'kite' | 'manual';
+  source: string;
   positions: PortfolioPositionCard[];
   /** Concentration / drawdown distribution — optional when totals are computable. */
   riskRollup?: PortfolioRiskRollup;
-  /** Kite holdings `as_of` predates the expected session — AI review was skipped. */
+  /** Broker holdings `as_of` predates the expected session — AI review was skipped. */
   staleHoldingsWarning?: string;
   /** Same predicate as `staleHoldingsWarning` — suppress ETF iNAV alerts when true. */
   staleHoldings?: boolean;
@@ -487,7 +487,7 @@ function renderPortfolio(p?: PortfolioSummary): string {
   const positionTable = `<table width="100%" border="0" cellpadding="0" cellspacing="0" role="presentation" class="email-layout position-cards-table">${cardRows}</table>`;
 
   const staleBanner = p.staleHoldingsWarning
-    ? `<div class="closure-banner"><strong>Stale Kite holdings</strong> — ${esc(p.staleHoldingsWarning)}</div>`
+    ? `<div class="closure-banner"><strong>Stale holdings</strong> — ${esc(p.staleHoldingsWarning)}</div>`
     : '';
 
   return `

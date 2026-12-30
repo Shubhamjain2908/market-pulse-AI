@@ -278,6 +278,36 @@ describe('portfolio analyser', () => {
     expect(persisted).toHaveLength(2);
   });
 
+  it('applies stale guard for groww and merged kite+indmoney sources', async () => {
+    for (const source of ['groww', 'kite+indmoney']) {
+      const runDate = '2026-05-04';
+      db.prepare('DELETE FROM portfolio_holdings').run();
+      upsertHoldings(
+        [
+          {
+            symbol: 'INFY',
+            exchange: 'NSE',
+            asOf: '2026-04-30',
+            qty: 50,
+            avgPrice: 1500,
+            lastPrice: 1620,
+            pnl: 6000,
+            pnlPct: 8,
+            dayChange: null,
+            dayChangePct: null,
+            product: 'CNC',
+            source,
+          },
+        ],
+        db,
+      );
+      const llm = new MockLlmProvider();
+      const result = await analysePortfolio({ date: runDate, symbols: ['INFY'] }, db, llm);
+      expect(llm.calls).toHaveLength(0);
+      expect(result.rows[0]?.triggerReason).toContain('STALE_HOLDINGS');
+    }
+  });
+
   it('does not apply stale guard when all holdings are manual', async () => {
     const runDate = '2026-05-04';
     db.prepare('DELETE FROM portfolio_holdings').run();
