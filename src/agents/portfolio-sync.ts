@@ -98,18 +98,17 @@ async function fetchSourceHoldings(
 ): Promise<PortfolioHoldingRow[]> {
   switch (source) {
     case 'kite':
-      return fetchKiteHoldings(date);
+      return fetchKiteHoldings(date, db);
     case 'groww':
-      return fetchGrowwHoldings(date, db);
+      return fetchGrowwHoldings(date);
     case 'indmoney':
-      return fetchIndMoneyHoldings(date, db);
+      return fetchIndMoneyHoldings(date);
     default:
       return readManualHoldings(date, db);
   }
 }
 
-async function fetchKiteHoldings(date: string): Promise<PortfolioHoldingRow[]> {
-  const db = getDb();
+async function fetchKiteHoldings(date: string, db: DatabaseType): Promise<PortfolioHoldingRow[]> {
   const token = resolveKiteAccessToken(db, config.KITE_ACCESS_TOKEN);
   if (!token) {
     throw new Error(
@@ -152,53 +151,48 @@ async function fetchKiteHoldings(date: string): Promise<PortfolioHoldingRow[]> {
     });
 }
 
-async function fetchGrowwHoldings(date: string, db: DatabaseType): Promise<PortfolioHoldingRow[]> {
+async function fetchGrowwHoldings(date: string): Promise<PortfolioHoldingRow[]> {
   const client = new GrowwClient();
   const holdings = await client.getHoldings();
   return holdings
     .filter((h) => h.quantity > 0)
-    .map<PortfolioHoldingRow>((h) => {
-      const symbol = h.trading_symbol.toUpperCase();
-      return {
-        ...resolveManualPnl(symbol, h.average_price, h.quantity, date, db),
-        symbol,
-        exchange: 'NSE',
-        asOf: date,
-        qty: h.quantity,
-        avgPrice: h.average_price,
-        dayChange: null,
-        dayChangePct: null,
-        product: 'CNC',
-        source: 'groww',
-        raw: JSON.stringify(h),
-      };
-    });
+    .map<PortfolioHoldingRow>((h) => ({
+      symbol: h.trading_symbol.toUpperCase(),
+      exchange: 'NSE',
+      asOf: date,
+      qty: h.quantity,
+      avgPrice: h.average_price,
+      lastPrice: null,
+      pnl: null,
+      pnlPct: null,
+      dayChange: null,
+      dayChangePct: null,
+      product: 'CNC',
+      source: 'groww',
+      raw: JSON.stringify(h),
+    }));
 }
 
-async function fetchIndMoneyHoldings(
-  date: string,
-  db: DatabaseType,
-): Promise<PortfolioHoldingRow[]> {
+async function fetchIndMoneyHoldings(date: string): Promise<PortfolioHoldingRow[]> {
   const client = new IndMoneyClient();
   const holdings = await client.getHoldings();
   return holdings
     .filter((h) => h.total_qty > 0)
-    .map<PortfolioHoldingRow>((h) => {
-      const symbol = h.symbol.toUpperCase();
-      return {
-        ...resolveManualPnl(symbol, h.avg_price, h.total_qty, date, db),
-        symbol,
-        exchange: 'NSE',
-        asOf: date,
-        qty: h.total_qty,
-        avgPrice: h.avg_price,
-        dayChange: null,
-        dayChangePct: null,
-        product: 'CNC',
-        source: 'indmoney',
-        raw: JSON.stringify(h),
-      };
-    });
+    .map<PortfolioHoldingRow>((h) => ({
+      symbol: h.symbol.toUpperCase(),
+      exchange: 'NSE',
+      asOf: date,
+      qty: h.total_qty,
+      avgPrice: h.avg_price,
+      lastPrice: null,
+      pnl: null,
+      pnlPct: null,
+      dayChange: null,
+      dayChangePct: null,
+      product: 'CNC',
+      source: 'indmoney',
+      raw: JSON.stringify(h),
+    }));
 }
 
 export function resolveKiteAccessToken(db: DatabaseType, envToken?: string): string {
@@ -210,15 +204,17 @@ export function resolveKiteAccessToken(db: DatabaseType, envToken?: string): str
   return envToken?.trim() ?? '';
 }
 
-function readManualHoldings(date: string, db: DatabaseType): PortfolioHoldingRow[] {
+function readManualHoldings(date: string, _db: DatabaseType): PortfolioHoldingRow[] {
   const portfolio = loadPortfolio();
   return portfolio.holdings.map<PortfolioHoldingRow>((h) => ({
-    ...resolveManualPnl(h.symbol.toUpperCase(), h.avgPrice, h.qty, date, db),
     symbol: h.symbol.toUpperCase(),
     exchange: 'NSE',
     asOf: date,
     qty: h.qty,
     avgPrice: h.avgPrice,
+    lastPrice: null,
+    pnl: null,
+    pnlPct: null,
     dayChange: null,
     dayChangePct: null,
     product: null,
@@ -269,18 +265,21 @@ export function mergeHoldingsBySymbol(
 
   const merged: PortfolioHoldingRow[] = [];
   for (const [symbol, group] of groups) {
+    const first = group[0] as PortfolioHoldingRow;
     if (group.length === 1) {
-      merged.push(group[0] as PortfolioHoldingRow);
+      const r = first;
+      if (r.lastPrice != null) {
+        merged.push(r);
+      } else {
+        merged.push({ ...r, ...resolveManualPnl(symbol, r.avgPrice, r.qty, date, db) });
+      }
       continue;
     }
-    const first = group[0] as PortfolioHoldingRow;
     const qty = group.reduce((s, r) => s + r.qty, 0);
     const avgPrice =
       qty > 0 ? group.reduce((s, r) => s + r.qty * r.avgPrice, 0) / qty : first.avgPrice;
-    const lastPrice =
-      group.find((r) => r.lastPrice != null)?.lastPrice ??
-      resolveManualPnl(symbol, avgPrice, qty, date, db).lastPrice ??
-      null;
+    const priced = resolveManualPnl(symbol, avgPrice, qty, date, db);
+    const lastPrice = group.find((r) => r.lastPrice != null)?.lastPrice ?? priced.lastPrice;
     const pnl = lastPrice != null && avgPrice > 0 ? (lastPrice - avgPrice) * qty : null;
     const pnlPct = lastPrice != null && avgPrice > 0 ? (lastPrice / avgPrice - 1) * 100 : null;
     const allDayChange = group.every((r) => r.dayChange != null);

@@ -1,31 +1,57 @@
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mergeHoldingsBySymbol, resolveKiteAccessToken } from '../../src/agents/portfolio-sync.js';
-import { resolvePortfolioSources } from '../../src/config/env.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  mergeHoldingsBySymbol,
+  resolveKiteAccessToken,
+  runPortfolioSync,
+} from '../../src/agents/portfolio-sync.js';
+import { config, resolvePortfolioSources } from '../../src/config/env.js';
 import {
   closeDb,
   getDb,
+  getLatestHoldings,
   migrate,
   type PortfolioHoldingRow,
+  upsertHoldings,
   upsertQuotes,
 } from '../../src/db/index.js';
+
+const brokerMocks = vi.hoisted(() => ({
+  growwGetHoldings: vi.fn(),
+  indmoneyGetHoldings: vi.fn(),
+}));
+
+vi.mock('../../src/ingestors/groww/client.js', () => ({
+  GrowwClient: class {
+    getHoldings = brokerMocks.growwGetHoldings;
+  },
+}));
+
+vi.mock('../../src/ingestors/indmoney/client.js', () => ({
+  IndMoneyClient: class {
+    getHoldings = brokerMocks.indmoneyGetHoldings;
+  },
+}));
 
 describe('portfolio-sync token source precedence', () => {
   let dbPath: string;
   let db: ReturnType<typeof getDb>;
+  let prevDbPath: string;
 
   beforeEach(() => {
     dbPath = join(tmpdir(), `mp-ps-${Date.now()}-${Math.random()}.db`);
-    process.env.DATABASE_PATH = dbPath;
-    db = getDb({ path: dbPath });
+    prevDbPath = config.DATABASE_PATH;
+    config.DATABASE_PATH = dbPath;
+    closeDb();
+    db = getDb();
     migrate(db);
   });
 
   afterEach(() => {
-    db.close();
     closeDb();
+    config.DATABASE_PATH = prevDbPath;
     for (const suffix of ['', '-wal', '-shm']) {
       try {
         rmSync(`${dbPath}${suffix}`);
@@ -175,6 +201,9 @@ describe('portfolio-sync token source precedence', () => {
       );
       expect(merged[0]?.symbol).toBe('CUPID');
       expect(merged[0]?.source).toBe('indmoney');
+      expect(merged[0]?.lastPrice).toBe(210);
+      expect(merged[0]?.pnl).toBe(10);
+      expect(merged[0]?.pnlPct).toBeCloseTo(5);
     });
 
     it('keeps separate symbols unmerged', () => {
@@ -187,6 +216,49 @@ describe('portfolio-sync token source precedence', () => {
         db,
       );
       expect(merged.map((m) => m.symbol).sort()).toEqual(['INFY', 'TCS']);
+    });
+  });
+
+  describe('runPortfolioSync fail-closed', () => {
+    it('does not overwrite the prior snapshot when the second broker fails', async () => {
+      const date = '2026-04-30';
+      upsertHoldings(
+        [
+          {
+            symbol: 'OLD',
+            exchange: 'NSE',
+            asOf: date,
+            qty: 7,
+            avgPrice: 50,
+            lastPrice: 60,
+            pnl: 70,
+            pnlPct: 20,
+            dayChange: null,
+            dayChangePct: null,
+            product: 'CNC',
+            source: 'kite',
+            raw: null,
+          },
+        ],
+        db,
+      );
+
+      const prevSources = config.PORTFOLIO_SOURCES;
+      config.PORTFOLIO_SOURCES = 'groww,indmoney';
+      brokerMocks.growwGetHoldings.mockResolvedValue([
+        { trading_symbol: 'NEW', quantity: 5, average_price: 100 },
+      ]);
+      brokerMocks.indmoneyGetHoldings.mockRejectedValue(new Error('indmoney down'));
+
+      try {
+        await expect(runPortfolioSync({ date })).rejects.toThrow('indmoney down');
+      } finally {
+        config.PORTFOLIO_SOURCES = prevSources;
+      }
+
+      const rows = getLatestHoldings(db);
+      expect(rows.map((r) => r.symbol)).toEqual(['OLD']);
+      expect(rows[0]?.qty).toBe(7);
     });
   });
 });

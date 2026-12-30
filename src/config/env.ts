@@ -22,7 +22,7 @@ if (dotenvPath) {
   loadDotenv();
 }
 
-const EnvSchema = z.object({
+const BaseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   TZ: z.string().default('Asia/Kolkata'),
@@ -177,6 +177,18 @@ const EnvSchema = z.object({
   SCREENER_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(200).max(30_000).default(2_000),
   /** Screener.in max retries per failed symbol. Default 5. */
   SCREENER_MAX_RETRIES: z.coerce.number().int().min(1).max(10).default(5),
+});
+
+const EnvSchema = BaseEnvSchema.superRefine((env, ctx) => {
+  try {
+    resolvePortfolioSources(env);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PORTFOLIO_SOURCES'],
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 });
 
 export type Env = z.infer<typeof EnvSchema>;

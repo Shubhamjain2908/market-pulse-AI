@@ -101,6 +101,9 @@ export class GrowwClient {
       responseType: 'text',
     });
     const parsed = this.parseJson(res.body, res.statusCode);
+    if (res.statusCode >= 400) {
+      throw new Error(`Groww holdings error (status ${res.statusCode}): ${res.body.slice(0, 200)}`);
+    }
     const envelope = GrowwHoldingsEnvelopeSchema.parse(parsed);
     if (envelope.status !== 'SUCCESS') {
       const detail = envelope.error?.message ?? envelope.error?.code ?? 'unknown error';

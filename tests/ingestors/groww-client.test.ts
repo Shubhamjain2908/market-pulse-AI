@@ -34,6 +34,11 @@ describe('GrowwClient', () => {
           res.end(JSON.stringify({ token: 'groww-tok', isActive: true }));
           return;
         }
+        if (req.url === '/v1/holdings/user' && req.headers.authorization === 'Bearer unauth-tok') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
         if (req.url === '/v1/holdings/user') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
@@ -70,7 +75,7 @@ describe('GrowwClient', () => {
   it('exchanges TOTP for a token and parses holdings', async () => {
     const client = new GrowwClient({
       apiKey: 'groww-key',
-      totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+      totpSecret: 'A'.repeat(32),
       baseUrl,
     });
     const holdings = await client.getHoldings();
@@ -100,5 +105,10 @@ describe('GrowwClient', () => {
   it('throws on a FAILURE envelope', async () => {
     const bad = new GrowwClient({ accessToken: 'static-tok', baseUrl: `${baseUrl}/missing` });
     await expect(bad.getHoldings()).rejects.toThrow(/Groww holdings error/);
+  });
+
+  it('throws a clear HTTP error on a non-envelope 401 body', async () => {
+    const bad = new GrowwClient({ accessToken: 'unauth-tok', baseUrl });
+    await expect(bad.getHoldings()).rejects.toThrow(/Groww holdings error \(status 401\)/);
   });
 });

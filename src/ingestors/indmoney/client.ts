@@ -108,6 +108,11 @@ export class IndMoneyClient {
       responseType: 'text',
     });
     const parsed = this.parseJson(res.body, res.statusCode);
+    if (res.statusCode >= 400) {
+      throw new Error(
+        `INDmoney holdings error (status ${res.statusCode}): ${res.body.slice(0, 200)}`,
+      );
+    }
     const envelope = IndMoneyHoldingsEnvelopeSchema.parse(parsed);
     if (envelope.status !== 'success') {
       throw new Error(

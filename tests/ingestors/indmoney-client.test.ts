@@ -40,6 +40,11 @@ describe('IndMoneyClient', () => {
           );
           return;
         }
+        if (req.url === '/portfolio/holdings' && req.headers.authorization === 'unauth-tok') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
         if (req.url === '/portfolio/holdings') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
@@ -76,7 +81,7 @@ describe('IndMoneyClient', () => {
     const client = new IndMoneyClient({
       clientId: 'client-id',
       mpin: '1234',
-      totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+      totpSecret: 'A'.repeat(32),
       authBase: baseUrl,
       apiBase: baseUrl,
     });
@@ -102,12 +107,21 @@ describe('IndMoneyClient', () => {
     const client = new IndMoneyClient({
       clientId: 'client-id',
       mpin: '1234',
-      totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+      totpSecret: 'A'.repeat(32),
       authBase: baseUrl,
       apiBase: baseUrl,
     });
     await expect(client.getHoldings()).rejects.toThrow(/INDmoney token error/);
     expect(received.filter((r) => r.url === '/generate/token')).toHaveLength(1);
+  });
+
+  it('throws a clear HTTP error on a non-envelope 401 body', async () => {
+    const bad = new IndMoneyClient({
+      accessToken: 'unauth-tok',
+      authBase: baseUrl,
+      apiBase: baseUrl,
+    });
+    await expect(bad.getHoldings()).rejects.toThrow(/INDmoney holdings error \(status 401\)/);
   });
 
   it('uses a static access token without a token call', async () => {
