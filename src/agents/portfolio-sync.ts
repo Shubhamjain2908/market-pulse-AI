@@ -1,6 +1,6 @@
 /**
  * Portfolio Sync agent. Pulls today's holdings into `portfolio_holdings` from
- * one or more brokers (PORTFOLIO_SOURCES, else PORTFOLIO_SOURCE):
+ * one or more brokers (PORTFOLIO_SOURCES, comma list):
  *
  *   kite     → Zerodha Kite Connect (live holdings + LTP)
  *   groww    → Groww Trade API holdings
@@ -8,8 +8,9 @@
  *   manual   → config/portfolio.json (static, edit by hand)
  *
  * Rows from all sources are merged by symbol (summed qty, weighted average
- * price) and written as one snapshot. Fail-closed: if any broker throws, the
- * snapshot is not written, so stale-holdings protection still works.
+ * price) and written as one snapshot. Fail-safe: if some brokers fail, the
+ * successful brokers update normally and the failed brokers keep their prior
+ * snapshot rows (so holdings never look sold). All-fail keeps the old snapshot.
  */
 
 import type { Database as DatabaseType } from 'better-sqlite3';
@@ -17,6 +18,7 @@ import { config, type PortfolioSource, resolvePortfolioSources } from '../config
 import { loadPortfolio } from '../config/loaders.js';
 import {
   getDb,
+  getLatestHoldings,
   type PortfolioHoldingRow,
   sumHoldingsBookValueInr,
   upsertHoldings,
@@ -34,6 +36,8 @@ export interface PortfolioSyncResult {
   /** `sources.join('+')` — kept for backwards compatibility. */
   source: string;
   sources: PortfolioSource[];
+  /** Sources that failed this run; their prior rows were carried forward. */
+  failedSources: PortfolioSource[];
   holdingsCount: number;
   totalValue: number;
   totalPnl: number;
@@ -48,12 +52,42 @@ export async function runPortfolioSync(
   const db = getDb();
 
   const perSource: PortfolioHoldingRow[] = [];
+  const failures: Array<{ source: PortfolioSource; error: string }> = [];
   for (const source of sources) {
-    const rows = await fetchSourceHoldings(source, date, db);
-    log.info({ date, source, holdings: rows.length }, 'broker holdings fetched');
-    perSource.push(...rows);
+    try {
+      const rows = await fetchSourceHoldings(source, date, db);
+      log.info({ date, source, holdings: rows.length }, 'broker holdings fetched');
+      perSource.push(...rows);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push({ source, error: message });
+      log.warn({ date, source, err: message }, 'broker holdings fetch failed');
+    }
   }
-  const rows = mergeHoldingsBySymbol(perSource, date, db).filter((r) => r.qty > 0);
+  if (failures.length === sources.length) {
+    throw new Error(
+      `portfolio-sync failed: all configured sources failed (${failures
+        .map((f) => `${f.source}: ${f.error}`)
+        .join('; ')})`,
+    );
+  }
+  const failedSources = failures.map((f) => f.source);
+  let carriedForward: PortfolioHoldingRow[] = [];
+  if (failedSources.length > 0) {
+    const priorRows = getLatestHoldings(db);
+    carriedForward = recoverPriorRowsForFailedSources(priorRows, new Set(failedSources), date);
+    log.warn(
+      {
+        date,
+        failedSources,
+        carriedForwardRows: carriedForward.length,
+      },
+      'some brokers failed; continuing with available sources and prior rows for failed brokers',
+    );
+  }
+  const rows = mergeHoldingsBySymbol([...perSource, ...carriedForward], date, db).filter(
+    (r) => r.qty > 0,
+  );
 
   if (opts.dryRun) {
     log.info({ date, sources, rows }, 'portfolio sync dry-run — DB not updated');
@@ -71,6 +105,7 @@ export async function runPortfolioSync(
     {
       date,
       sources,
+      failedSources,
       holdings: rows.length,
       totalValue,
       totalPnl,
@@ -84,6 +119,7 @@ export async function runPortfolioSync(
     date,
     source: sourceLabel,
     sources,
+    failedSources,
     holdingsCount: rows.length,
     totalValue,
     totalPnl,
@@ -112,7 +148,7 @@ async function fetchKiteHoldings(date: string, db: DatabaseType): Promise<Portfo
   const token = resolveKiteAccessToken(db, config.KITE_ACCESS_TOKEN);
   if (!token) {
     throw new Error(
-      'PORTFOLIO_SOURCE=kite but no access token found. Save config.kite_access_token via auth server or set KITE_ACCESS_TOKEN.',
+      'PORTFOLIO_SOURCES includes kite but no access token found. Save config.kite_access_token via auth server or set KITE_ACCESS_TOKEN.',
     );
   }
   const client = new KiteClient({ accessToken: token });
@@ -293,6 +329,8 @@ export function mergeHoldingsBySymbol(
     const raw = JSON.stringify(
       group.map((g) => ({
         source: g.source,
+        qty: g.qty,
+        avgPrice: g.avgPrice,
         raw: g.raw ? parseJsonOrNull(g.raw) : null,
       })),
     );
@@ -322,4 +360,115 @@ function parseJsonOrNull(raw: string): unknown {
     // ponytail: raw is only kept for forensics; unrecognised text stays as-is
     return raw;
   }
+}
+
+interface RawMergeEntry {
+  source?: unknown;
+  qty?: unknown;
+  avgPrice?: unknown;
+  raw?: unknown;
+}
+
+/**
+ * Rebuild last-known rows for brokers that failed this run. Single-source
+ * rows are copied as-is; merged rows are split using the per-source entries
+ * stored in `raw` by `mergeHoldingsBySymbol`. Prices are cleared so the
+ * rows get re-priced from today's quotes during the merge.
+ */
+function recoverPriorRowsForFailedSources(
+  priorRows: PortfolioHoldingRow[],
+  failedSources: Set<PortfolioSource>,
+  date: string,
+): PortfolioHoldingRow[] {
+  const recovered: PortfolioHoldingRow[] = [];
+  for (const row of priorRows) {
+    const rowSources = row.source.split('+').map((s) => s.trim()) as PortfolioSource[];
+    const failedInRow = rowSources.filter((s) => failedSources.has(s));
+    if (failedInRow.length === 0) continue;
+
+    if (rowSources.length === 1) {
+      const source = rowSources[0] as PortfolioSource;
+      recovered.push({
+        symbol: row.symbol.toUpperCase(),
+        exchange: row.exchange,
+        asOf: date,
+        qty: row.qty,
+        avgPrice: row.avgPrice,
+        lastPrice: null,
+        pnl: null,
+        pnlPct: null,
+        dayChange: null,
+        dayChangePct: null,
+        product: row.product ?? null,
+        source,
+        raw: row.raw ?? null,
+      });
+      continue;
+    }
+
+    const entries = parseRawEntries(row.raw);
+    if (!entries) {
+      log.warn(
+        { symbol: row.symbol, source: row.source },
+        'cannot split prior merged holding for failed broker recovery; skipped',
+      );
+      continue;
+    }
+    for (const entry of entries) {
+      if (typeof entry.source !== 'string') continue;
+      const source = entry.source as PortfolioSource;
+      if (!failedSources.has(source)) continue;
+      const fallback = extractBrokerQtyAvg(source, entry.raw);
+      const qty = numberOrNull(entry.qty) ?? fallback.qty;
+      const avgPrice = numberOrNull(entry.avgPrice) ?? fallback.avgPrice;
+      if (qty == null || avgPrice == null) continue;
+      recovered.push({
+        symbol: row.symbol.toUpperCase(),
+        exchange: row.exchange,
+        asOf: date,
+        qty,
+        avgPrice,
+        lastPrice: null,
+        pnl: null,
+        pnlPct: null,
+        dayChange: null,
+        dayChangePct: null,
+        product: row.product ?? null,
+        source,
+        raw: serializeRaw(entry.raw),
+      });
+    }
+  }
+  return recovered;
+}
+
+function parseRawEntries(raw: string | null | undefined): RawMergeEntry[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as RawMergeEntry[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Fallback for older merged rows whose raw entries lack qty/avgPrice. */
+function extractBrokerQtyAvg(
+  source: PortfolioSource,
+  raw: unknown,
+): { qty: number | null; avgPrice: number | null } {
+  if (!raw || typeof raw !== 'object') return { qty: null, avgPrice: null };
+  const obj = raw as Record<string, unknown>;
+  const qtyKey = source === 'indmoney' ? 'total_qty' : 'quantity';
+  const avgKey = source === 'indmoney' ? 'avg_price' : 'average_price';
+  return { qty: numberOrNull(obj[qtyKey]), avgPrice: numberOrNull(obj[avgKey]) };
+}
+
+function serializeRaw(raw: unknown): string | null {
+  if (raw == null) return null;
+  return typeof raw === 'string' ? raw : JSON.stringify(raw);
 }

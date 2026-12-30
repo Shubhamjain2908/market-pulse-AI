@@ -296,8 +296,8 @@ Three places, in order of precedence:
    - [`momentum-config.json`](config/momentum-config.json) — momentum strategy id, regime gate, portfolio slots, exit rank threshold, factor weights, blackout / sector caps, position sizing (`atr_multiplier` **2.5**, `lock_in_threshold_pct` **18**, `tightened_multiplier` **1.5** — shared by live evaluate, momentum rebalance, and backtest defaults)
    - [`momentum-universe.json`](config/momentum-universe.json) — bucketed symbol union for the momentum ranker (~180-name screenable list: watchlist ∪ Nifty 100 ∪ Midcap 50). Reconstitute from NSE `ind_nifty100list.csv` / `ind_niftymidcap50list.csv` after each Mar/Sep index reconstitution; do not wire midcap_150/smallcap_250 into the loader.
    - [`portfolio.json`](config/portfolio.json) — manual holdings, used
-     when `PORTFOLIO_SOURCE=manual`. Live Kite sync is the default in
-     Phase 5 (`PORTFOLIO_SOURCE=kite`); the analyser doesn't care which
+     when `PORTFOLIO_SOURCES=manual`. Live Kite sync is the default in
+     Phase 5 (`PORTFOLIO_SOURCES=kite`); the analyser doesn't care which
      source produced the rows.
 3. **CLI flags** — per-invocation overrides like `-d` or `--delivery`.
 
@@ -383,7 +383,7 @@ To enable it:
 2. Fill these into `.env`:
    ```
    MARKET_DATA_PROVIDER=kite   # live portfolio/LTP only; daily ingest stays on Yahoo/NSE/Screener/RSS
-   PORTFOLIO_SOURCE=kite
+   PORTFOLIO_SOURCES=kite
    KITE_API_KEY=...
    KITE_API_SECRET=...
    ```
@@ -425,17 +425,20 @@ To enable it:
    scheduler keeps running. Fall back to `pnpm kite-login` manually if
    auto-login fails.
 
-If you'd rather skip Kite entirely, leave `PORTFOLIO_SOURCE=manual` (the
+If you'd rather skip Kite entirely, leave `PORTFOLIO_SOURCES=manual` (the
 default) and edit `config/portfolio.json`. Same downstream output —
 just no live LTPs or day-change tracking.
 
 ### Multi-broker holdings (`kite`, `groww`, `indmoney`, `manual`)
 
-Set `PORTFOLIO_SOURCES=kite,groww,indmoney` (comma list). Empty or missing
-falls back to `PORTFOLIO_SOURCE`. Holdings from all brokers are merged by
-symbol (qty summed, avgPrice weighted) and written as one snapshot. If any
-broker fails, the whole sync fails and the old snapshot stays in place
-(fail-closed — a half-synced book never triggers false TRIM/EXIT calls).
+Set `PORTFOLIO_SOURCES=kite,groww,indmoney` (one broker or a comma list;
+default `manual`). Holdings from all brokers are merged by
+symbol (qty summed, avgPrice weighted) and written as one snapshot.
+Sync is fail-safe: if one broker fails, the other brokers still update,
+and the failed broker keeps its prior snapshot rows (re-priced from
+`quotes.close`), so holdings never look sold. If every broker fails, no
+snapshot is written and the old one stays in place. The warning names the
+failed sources and the carried-forward rows.
 
 #### One-time credential setup (then hands-free)
 
@@ -521,6 +524,9 @@ Notes:
 - **Schedule:** daily workflow runs `portfolio-sync` at 06:20 IST. Each source
   mints its token at that moment, so no separate cron is needed for INDmoney
   or Groww.
+- **Partial failure:** a failed broker's rows are last-known data (its trades
+  since the last good sync are not visible until it recovers). Check the
+  `some brokers failed` warning in the run log.
 
 ### Intraday scanning (`mp scan`)
 

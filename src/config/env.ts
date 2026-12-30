@@ -72,13 +72,11 @@ const BaseEnvSchema = z.object({
   /** Must match the redirect URL registered in your Kite Connect app. */
   KITE_REDIRECT_URL: z.string().url().optional(),
   KITE_AUTO_LOGIN_HEADLESS: z.enum(['true', 'false']).default('true'),
-  /** Where to source portfolio holdings: manual JSON or live from Kite. */
-  PORTFOLIO_SOURCE: z.enum(['manual', 'kite', 'groww', 'indmoney']).default('manual'),
   /**
-   * Optional comma-separated broker list (e.g. `kite,groww,indmoney`).
-   * When empty/missing, falls back to `PORTFOLIO_SOURCE`.
+   * Portfolio holdings sources: one broker or a comma list
+   * (e.g. `kite`, `kite,groww,indmoney`). Default `manual`.
    */
-  PORTFOLIO_SOURCES: z.string().optional(),
+  PORTFOLIO_SOURCES: z.string().default('manual'),
 
   GROWW_API_KEY: z.string().optional(),
   GROWW_TOTP_SECRET: z.string().optional(),
@@ -196,13 +194,10 @@ export type Env = z.infer<typeof EnvSchema>;
 export const PORTFOLIO_SOURCE_VALUES = ['manual', 'kite', 'groww', 'indmoney'] as const;
 export type PortfolioSource = (typeof PORTFOLIO_SOURCE_VALUES)[number];
 
-/** Parse PORTFOLIO_SOURCES (comma list), else fall back to PORTFOLIO_SOURCE. */
-export function resolvePortfolioSources(cfg: {
-  PORTFOLIO_SOURCE: PortfolioSource;
-  PORTFOLIO_SOURCES?: string;
-}): PortfolioSource[] {
+/** Parse PORTFOLIO_SOURCES (single broker or comma list). */
+export function resolvePortfolioSources(cfg: { PORTFOLIO_SOURCES?: string }): PortfolioSource[] {
   const raw = cfg.PORTFOLIO_SOURCES?.trim() ?? '';
-  if (!raw) return [cfg.PORTFOLIO_SOURCE];
+  if (!raw) return ['manual'];
   const seen = new Set<PortfolioSource>();
   for (const part of raw.split(',')) {
     const value = part.trim().toLowerCase();
@@ -214,7 +209,7 @@ export function resolvePortfolioSources(cfg: {
     }
     seen.add(value as PortfolioSource);
   }
-  return seen.size > 0 ? [...seen] : [cfg.PORTFOLIO_SOURCE];
+  return seen.size > 0 ? [...seen] : ['manual'];
 }
 
 function loadEnv(): Env {

@@ -100,26 +100,25 @@ describe('portfolio-sync token source precedence', () => {
   });
 
   describe('resolvePortfolioSources', () => {
+    it('parses a single broker', () => {
+      expect(resolvePortfolioSources({ PORTFOLIO_SOURCES: 'kite' })).toEqual(['kite']);
+    });
+
     it('parses a comma list and dedupes', () => {
       expect(
-        resolvePortfolioSources({
-          PORTFOLIO_SOURCE: 'manual',
-          PORTFOLIO_SOURCES: ' kite, groww ,kite,indmoney ',
-        }),
+        resolvePortfolioSources({ PORTFOLIO_SOURCES: ' kite, groww ,kite,indmoney ' }),
       ).toEqual(['kite', 'groww', 'indmoney']);
     });
 
-    it('falls back to PORTFOLIO_SOURCE when PORTFOLIO_SOURCES is empty or blank', () => {
-      expect(resolvePortfolioSources({ PORTFOLIO_SOURCE: 'kite' })).toEqual(['kite']);
-      expect(
-        resolvePortfolioSources({ PORTFOLIO_SOURCE: 'manual', PORTFOLIO_SOURCES: '  ' }),
-      ).toEqual(['manual']);
+    it('falls back to manual when empty or blank', () => {
+      expect(resolvePortfolioSources({})).toEqual(['manual']);
+      expect(resolvePortfolioSources({ PORTFOLIO_SOURCES: '  ' })).toEqual(['manual']);
     });
 
     it('throws on an unknown broker', () => {
-      expect(() =>
-        resolvePortfolioSources({ PORTFOLIO_SOURCE: 'kite', PORTFOLIO_SOURCES: 'kite,zerodha' }),
-      ).toThrow(/Invalid PORTFOLIO_SOURCES/);
+      expect(() => resolvePortfolioSources({ PORTFOLIO_SOURCES: 'kite,zerodha' })).toThrow(
+        /Invalid PORTFOLIO_SOURCES/,
+      );
     });
   });
 
@@ -219,29 +218,27 @@ describe('portfolio-sync token source precedence', () => {
     });
   });
 
-  describe('runPortfolioSync fail-closed', () => {
-    it('does not overwrite the prior snapshot when the second broker fails', async () => {
+  describe('runPortfolioSync fail-safe', () => {
+    const priorRow = (over: Partial<PortfolioHoldingRow>): PortfolioHoldingRow => ({
+      symbol: 'OLD',
+      exchange: 'NSE',
+      asOf: '2026-04-29',
+      qty: 7,
+      avgPrice: 50,
+      lastPrice: 60,
+      pnl: 70,
+      pnlPct: 20,
+      dayChange: null,
+      dayChangePct: null,
+      product: 'CNC',
+      source: 'indmoney',
+      raw: null,
+      ...over,
+    });
+
+    it('writes successful brokers and carries forward prior rows of a failed broker', async () => {
       const date = '2026-04-30';
-      upsertHoldings(
-        [
-          {
-            symbol: 'OLD',
-            exchange: 'NSE',
-            asOf: date,
-            qty: 7,
-            avgPrice: 50,
-            lastPrice: 60,
-            pnl: 70,
-            pnlPct: 20,
-            dayChange: null,
-            dayChangePct: null,
-            product: 'CNC',
-            source: 'kite',
-            raw: null,
-          },
-        ],
-        db,
-      );
+      upsertHoldings([priorRow({})], db);
 
       const prevSources = config.PORTFOLIO_SOURCES;
       config.PORTFOLIO_SOURCES = 'groww,indmoney';
@@ -250,8 +247,71 @@ describe('portfolio-sync token source precedence', () => {
       ]);
       brokerMocks.indmoneyGetHoldings.mockRejectedValue(new Error('indmoney down'));
 
+      let result: Awaited<ReturnType<typeof runPortfolioSync>>;
       try {
-        await expect(runPortfolioSync({ date })).rejects.toThrow('indmoney down');
+        result = await runPortfolioSync({ date });
+      } finally {
+        config.PORTFOLIO_SOURCES = prevSources;
+      }
+
+      expect(result.failedSources).toEqual(['indmoney']);
+      const rows = getLatestHoldings(db);
+      expect(rows.map((r) => r.symbol).sort()).toEqual(['NEW', 'OLD']);
+      const old = rows.find((r) => r.symbol === 'OLD');
+      expect(old?.qty).toBe(7);
+      expect(old?.avgPrice).toBe(50);
+      expect(old?.source).toBe('indmoney');
+    });
+
+    it('recovers only the failed broker share from a prior merged row', async () => {
+      const date = '2026-04-30';
+      upsertHoldings(
+        [
+          priorRow({
+            symbol: 'RELIANCE',
+            qty: 15,
+            avgPrice: (10 * 100 + 5 * 200) / 15,
+            source: 'groww+indmoney',
+            raw: JSON.stringify([
+              { source: 'groww', qty: 10, avgPrice: 100, raw: null },
+              { source: 'indmoney', qty: 5, avgPrice: 200, raw: null },
+            ]),
+          }),
+        ],
+        db,
+      );
+
+      const prevSources = config.PORTFOLIO_SOURCES;
+      config.PORTFOLIO_SOURCES = 'groww,indmoney';
+      brokerMocks.growwGetHoldings.mockResolvedValue([
+        { trading_symbol: 'RELIANCE', quantity: 10, average_price: 100 },
+      ]);
+      brokerMocks.indmoneyGetHoldings.mockRejectedValue(new Error('indmoney down'));
+
+      try {
+        await runPortfolioSync({ date });
+      } finally {
+        config.PORTFOLIO_SOURCES = prevSources;
+      }
+
+      const rows = getLatestHoldings(db);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.qty).toBe(15);
+      expect(rows[0]?.avgPrice).toBeCloseTo((10 * 100 + 5 * 200) / 15);
+      expect(rows[0]?.source).toBe('groww+indmoney');
+    });
+
+    it('throws and keeps the prior snapshot when all sources fail', async () => {
+      const date = '2026-04-30';
+      upsertHoldings([priorRow({ symbol: 'OLD', source: 'kite' })], db);
+
+      const prevSources = config.PORTFOLIO_SOURCES;
+      config.PORTFOLIO_SOURCES = 'groww,indmoney';
+      brokerMocks.growwGetHoldings.mockRejectedValue(new Error('groww down'));
+      brokerMocks.indmoneyGetHoldings.mockRejectedValue(new Error('indmoney down'));
+
+      try {
+        await expect(runPortfolioSync({ date })).rejects.toThrow(/all configured sources failed/);
       } finally {
         config.PORTFOLIO_SOURCES = prevSources;
       }

@@ -8,7 +8,7 @@
  * per invocation — no long-running daemons. If you want true streaming,
  * Kite supports a WebSocket ticker; that's a follow-up phase.
  *
- * No-op (with warning) when PORTFOLIO_SOURCE != 'kite' or
+ * No-op (with warning) when PORTFOLIO_SOURCES does not include 'kite' or
  * KITE_ACCESS_TOKEN is not set.
  */
 
