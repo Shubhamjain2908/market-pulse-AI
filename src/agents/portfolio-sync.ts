@@ -165,7 +165,7 @@ async function fetchKiteHoldings(date: string, db: DatabaseType): Promise<Portfo
   }
 
   return holdings
-    .filter((h) => h.quantity > 0)
+    .filter((h) => h.quantity > 0 && h.tradingsymbol.trim() !== '')
     .map<PortfolioHoldingRow>((h) => {
       const pnl = h.pnl;
       const pnlPct = h.average_price > 0 ? (h.last_price / h.average_price - 1) * 100 : 0;
@@ -191,7 +191,7 @@ async function fetchGrowwHoldings(date: string): Promise<PortfolioHoldingRow[]> 
   const client = new GrowwClient();
   const holdings = await client.getHoldings();
   return holdings
-    .filter((h) => h.quantity > 0)
+    .filter((h) => h.quantity > 0 && h.trading_symbol.trim() !== '')
     .map<PortfolioHoldingRow>((h) => ({
       symbol: h.trading_symbol.toUpperCase(),
       exchange: 'NSE',
@@ -213,7 +213,7 @@ async function fetchIndMoneyHoldings(date: string): Promise<PortfolioHoldingRow[
   const client = new IndMoneyClient();
   const holdings = await client.getHoldings();
   return holdings
-    .filter((h) => h.total_qty > 0)
+    .filter((h) => h.total_qty > 0 && h.symbol.trim() !== '')
     .map<PortfolioHoldingRow>((h) => ({
       symbol: h.symbol.toUpperCase(),
       exchange: 'NSE',
@@ -293,7 +293,8 @@ export function mergeHoldingsBySymbol(
 ): PortfolioHoldingRow[] {
   const groups = new Map<string, PortfolioHoldingRow[]>();
   for (const r of rows) {
-    const symbol = r.symbol.toUpperCase();
+    const symbol = r.symbol.trim().toUpperCase();
+    if (!symbol) continue;
     const list = groups.get(symbol);
     if (list) list.push({ ...r, symbol });
     else groups.set(symbol, [{ ...r, symbol }]);

@@ -17,10 +17,10 @@ import { isoDateIst } from '../base/dates.js';
 import type { Ingestor, IngestorCapability, IngestorContext, IngestResult } from '../types.js';
 
 const log = child({ component: 'yahoo-ingestor' });
-const DEFAULT_LOOKBACK_DAYS = 260; // ~52 trading weeks plus a buffer
+const DEFAULT_LOOKBACK_DAYS = 320; // ~215 trading days: enough for SMA200 on new holdings
 
 export interface YahooIngestorOptions {
-  /** How many calendar days of history to fetch. Default ~260. */
+  /** How many calendar days of history to fetch. Default ~320. */
   lookbackDays?: number;
 }
 

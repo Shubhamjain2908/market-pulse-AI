@@ -913,6 +913,121 @@ describe('portfolio analyser', () => {
       expect(out.triggerReason).toContain('universal_qg');
     });
 
+    const structuralBreakdown = {
+      close: 80,
+      sma_200: 100,
+      sma_50: 90,
+      pct_above_sma200: -20,
+      sma200_slope_30d_pct: -1,
+      pct_from_52w_high: -35,
+      mom_relative_strength_ba: -0.2,
+      rsi_14: 42,
+      weinstein_stage_code: 4,
+    };
+
+    const holdingsCtx = (symbol: string, pnlPct: number) => ({
+      entrySource: 'unknown' as const,
+      symbol,
+      date: '2026-06-25',
+      db,
+      pnlPct,
+    });
+
+    it('forces structural EXIT on an underwater breakdown with weak relative strength', () => {
+      db.prepare(
+        `INSERT INTO fundamentals (symbol, as_of, source, pe, dividend_yield)
+         VALUES ('STR4', '2026-06-25', 'yahoo_snapshot', 30, 0.005)`,
+      ).run();
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('STR4'),
+        structuralBreakdown,
+        holdingsCtx('STR4', -10),
+      );
+      expect(out.action).toBe('EXIT');
+      expect(out.triggerReason.startsWith('GUARDRAIL_OVERRIDE[strategy=structural_exit]')).toBe(
+        true,
+      );
+    });
+
+    it('blocks structural EXIT on deep-value floor', () => {
+      db.prepare(
+        `INSERT INTO fundamentals (symbol, as_of, source, pe, dividend_yield)
+         VALUES ('DEEP', '2026-06-25', 'yahoo_snapshot', 7.1, 0.1073)`,
+      ).run();
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('DEEP'),
+        { ...structuralBreakdown, rsi_14: 45 },
+        holdingsCtx('DEEP', -10),
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).not.toContain('structural_exit');
+    });
+
+    it('blocks structural EXIT on capitulation RSI', () => {
+      db.prepare(
+        `INSERT INTO fundamentals (symbol, as_of, source, pe, dividend_yield)
+         VALUES ('CAP', '2026-06-25', 'yahoo_snapshot', 20, 0.005)`,
+      ).run();
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('CAP'),
+        { ...structuralBreakdown, rsi_14: 27 },
+        holdingsCtx('CAP', -10),
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).not.toContain('structural_exit');
+    });
+
+    it('does not structural EXIT a holding above SMA200 even at a big loss', () => {
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('ITC'),
+        { ...structuralBreakdown, pct_above_sma200: 5 },
+        holdingsCtx('ITC', -32),
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).not.toContain('structural_exit');
+    });
+
+    it('keeps profitable breakdowns as TRIM instead of EXIT', () => {
+      db.prepare(
+        `INSERT INTO fundamentals (symbol, as_of, source, pe, dividend_yield)
+         VALUES ('CANBK', '2026-06-25', 'yahoo_snapshot', 5.4, 0.0347)`,
+      ).run();
+      const out = applyStrategyPortfolioGuardrails(
+        { ...strategyHold('CANBK'), action: 'TRIM' },
+        structuralBreakdown,
+        holdingsCtx('CANBK', 16.6),
+      );
+      expect(out.action).toBe('TRIM');
+      expect(out.triggerReason).not.toContain('structural_exit');
+    });
+
+    it('falls back to close below sma_200 and sma_50 when signals are missing', () => {
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('ANANTRAJ'),
+        {
+          close: 80,
+          sma_200: 100,
+          sma_50: 90,
+          sma200_slope_30d_pct: -1,
+          pct_from_52w_high: -20,
+          rsi_14: 42,
+        },
+        holdingsCtx('ANANTRAJ', -5),
+      );
+      expect(out.action).toBe('EXIT');
+      expect(out.triggerReason).toContain('GUARDRAIL_OVERRIDE[strategy=structural_exit]');
+    });
+
+    it('never structural EXITs an allocation instrument', () => {
+      const out = applyStrategyPortfolioGuardrails(
+        strategyHold('MON100'),
+        structuralBreakdown,
+        holdingsCtx('MON100', -15),
+      );
+      expect(out.action).toBe('HOLD');
+      expect(out.triggerReason).not.toContain('structural_exit');
+    });
+
     it('hard TRIMs when invested weight exceeds 15%', () => {
       const out = applyStrategyPortfolioGuardrails(
         strategyHold('BIG'),

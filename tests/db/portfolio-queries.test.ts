@@ -5,12 +5,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   closeDb,
   getDb,
+  getLatestHoldings,
   getPortfolioAnalysisForDate,
   migrate,
+  repriceUnpricedHoldingsFromQuotes,
   resolveBookValueInr,
   sumHoldingsBookValueInr,
   upsertHoldings,
   upsertPortfolioAnalysis,
+  upsertQuotes,
 } from '../../src/db/index.js';
 
 describe('portfolio-queries book value', () => {
@@ -95,6 +98,62 @@ describe('portfolio-queries book value', () => {
     );
 
     expect(resolveBookValueInr(db).bookValueInr).toBe(2200);
+  });
+
+  it('reprices unpriced latest holdings from the latest quote close', () => {
+    upsertHoldings(
+      [
+        {
+          symbol: 'REDINGTON',
+          exchange: 'NSE',
+          asOf: '2026-12-31',
+          qty: 10,
+          avgPrice: 150,
+          lastPrice: null,
+          pnl: null,
+          pnlPct: null,
+          source: 'groww',
+        },
+        {
+          symbol: 'KEPT',
+          exchange: 'NSE',
+          asOf: '2026-12-31',
+          qty: 5,
+          avgPrice: 100,
+          lastPrice: 120,
+          pnl: 100,
+          pnlPct: 20,
+          source: 'kite',
+        },
+      ],
+      db,
+    );
+    upsertQuotes(
+      [
+        {
+          symbol: 'REDINGTON',
+          exchange: 'NSE',
+          date: '2026-12-29',
+          open: 190,
+          high: 205,
+          low: 185,
+          close: 200,
+          volume: 1000,
+          source: 'test',
+        },
+      ],
+      db,
+    );
+
+    expect(repriceUnpricedHoldingsFromQuotes('2026-12-31', db)).toBe(1);
+    const rows = getLatestHoldings(db);
+    const red = rows.find((r) => r.symbol === 'REDINGTON');
+    expect(red?.lastPrice).toBe(200);
+    expect(red?.pnl).toBe(500);
+    expect(red?.pnlPct).toBeCloseTo(33.3333, 2);
+    const kept = rows.find((r) => r.symbol === 'KEPT');
+    expect(kept?.lastPrice).toBe(120);
+    expect(kept?.pnl).toBe(100);
   });
 
   it('round-trips proposed and effective portfolio actions with the override reason', () => {
