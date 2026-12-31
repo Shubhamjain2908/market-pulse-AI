@@ -1,6 +1,6 @@
-import { execSync } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { access } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { Cron } from 'croner';
 import express from 'express';
 import { config } from '../config/env.js';
@@ -16,6 +16,9 @@ const log = child({ component: 'kite-auth-server' });
 const app = express();
 const kite = new KiteClient();
 const CUE_DASHBOARD_HTML_PATH = '/home/ubuntu/cue/dist/dashboard.html';
+const CUE_DB_DIR = '/home/ubuntu/cue/db';
+const SNAPSHOT_BACKUP_DIR = '/var/backups/market-pulse-ai';
+const INTERNAL_BACKUPS_URL = '/internal-backups';
 
 app.get('/auth/kite', (_req, res) => {
   const loginUrl = kite.loginUrl();
@@ -94,137 +97,35 @@ app.get('/auth/cue-dashboard', (_req, res) => {
 // Snapshot & log endpoints (no SSH needed — use curl from any machine)
 // --------------------------------------------------------------------------
 
-app.get('/auth/snapshot/db', (req, res) => {
-  const dataDir = join(PROJECT_ROOT, 'data');
-  const dbPath = join(dataDir, 'market-pulse.db');
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const tmpZip = join('/tmp', `market-pulse-data-${isoDateIst()}-${randomSuffix}.zip`);
-  const filename = `market-pulse-data-${isoDateIst()}.zip`;
-
-  // Register cleanup early — fires even if client disconnects mid-zip
-  const cleanup = () => {
-    try {
-      unlinkSync(tmpZip);
-    } catch {
-      /* temp file cleanup is best-effort */
-    }
-  };
-  req.on('close', cleanup);
-
-  // WAL checkpoint so the DB snapshot is internally consistent
+async function sendPrebuiltSnapshot(res: express.Response, archiveName: string): Promise<void> {
+  const archivePath = resolve(SNAPSHOT_BACKUP_DIR, archiveName);
   try {
-    execSync(`sqlite3 ${JSON.stringify(dbPath)} 'PRAGMA wal_checkpoint(TRUNCATE);'`, {
-      timeout: 10_000,
-      stdio: 'pipe',
-    });
-  } catch (err) {
-    log.warn({ err }, 'snapshot WAL checkpoint failed — zipping anyway');
-  }
-
-  // Zip the entire data/ directory
-  try {
-    execSync(`cd ${JSON.stringify(PROJECT_ROOT)} && zip -r ${JSON.stringify(tmpZip)} data/`, {
-      timeout: 120_000,
-      stdio: 'pipe',
-    });
-  } catch (err) {
-    // Check if zip binary is missing (ENOENT)
-    const msg = err instanceof Error ? err.message : String(err);
-    if (
-      msg.includes('ENOENT') ||
-      msg.includes('not found') ||
-      msg.includes('zip: command not found')
-    ) {
-      log.error({ err }, 'zip command not found — install it: apt-get install zip');
-      res.status(500).send('zip command not found on server. Run: sudo apt-get install zip');
-    } else {
-      log.error({ err }, 'snapshot zip failed');
-      res.status(500).send('Snapshot archive creation failed. Check server logs.');
-    }
+    await access(archivePath);
+  } catch {
+    log.warn({ archivePath }, 'prebuilt snapshot archive missing');
+    res.set('Retry-After', '60');
+    res.status(503).send('Snapshot is not ready yet. Retry in 60 seconds.');
     return;
   }
 
+  const filename = archiveName.replace(/\.zip$/, `-${isoDateIst()}.zip`);
   res.set('Content-Disposition', `attachment; filename="${filename}"`);
   res.set('Content-Type', 'application/zip');
+  res.set('X-Accel-Redirect', `${INTERNAL_BACKUPS_URL}/${archiveName}`);
+  res.end();
+}
 
-  const stream = createReadStream(tmpZip);
-  stream.pipe(res);
-  stream.on('end', cleanup);
-  stream.on('error', (err) => {
-    log.error({ err }, 'snapshot stream error');
-    cleanup();
-    if (!res.headersSent) res.status(500).end();
-  });
+app.get('/auth/snapshot/db', (_req, res) => {
+  void sendPrebuiltSnapshot(res, 'market-pulse-data.zip');
 });
 
-app.get('/auth/snapshot/cue-db', (req, res) => {
-  const cueDbDir = '/home/ubuntu/cue/db';
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const tmpZip = join('/tmp', `cue-data-${isoDateIst()}-${randomSuffix}.zip`);
-  const filename = `cue-data-${isoDateIst()}.zip`;
-
+app.get('/auth/snapshot/cue-db', (_req, res) => {
   // Fail fast if CUE db directory doesn't exist
-  if (!existsSync(cueDbDir)) {
+  if (!existsSync(CUE_DB_DIR)) {
     res.status(404).send('CUE database directory not found on this server.');
     return;
   }
-
-  // Register cleanup early
-  const cleanup = () => {
-    try {
-      unlinkSync(tmpZip);
-    } catch {
-      /* best-effort */
-    }
-  };
-  req.on('close', cleanup);
-
-  // WAL checkpoint for consistency (cue.db may or may not be in WAL mode)
-  try {
-    execSync(
-      `sqlite3 ${JSON.stringify(join(cueDbDir, 'cue.db'))} 'PRAGMA wal_checkpoint(TRUNCATE);'`,
-      {
-        timeout: 10_000,
-        stdio: 'pipe',
-      },
-    );
-  } catch (err) {
-    log.warn({ err }, 'cue-db WAL checkpoint failed — zipping anyway');
-  }
-
-  const cueRoot = resolve(cueDbDir, '..');
-  try {
-    execSync(`cd ${JSON.stringify(cueRoot)} && zip -r ${JSON.stringify(tmpZip)} db/`, {
-      timeout: 120_000,
-      stdio: 'pipe',
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (
-      msg.includes('ENOENT') ||
-      msg.includes('not found') ||
-      msg.includes('zip: command not found')
-    ) {
-      log.error({ err }, 'zip command not found — install it: apt-get install zip');
-      res.status(500).send('zip command not found on server. Run: sudo apt-get install zip');
-    } else {
-      log.error({ err }, 'cue-db zip failed');
-      res.status(500).send('CUE archive creation failed. Check server logs.');
-    }
-    return;
-  }
-
-  res.set('Content-Disposition', `attachment; filename="${filename}"`);
-  res.set('Content-Type', 'application/zip');
-
-  const stream = createReadStream(tmpZip);
-  stream.pipe(res);
-  stream.on('end', cleanup);
-  stream.on('error', (err) => {
-    log.error({ err }, 'cue-db stream error');
-    cleanup();
-    if (!res.headersSent) res.status(500).end();
-  });
+  void sendPrebuiltSnapshot(res, 'cue-data.zip');
 });
 
 app.get('/auth/snapshot/logs', (req, res) => {

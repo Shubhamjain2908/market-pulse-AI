@@ -1,0 +1,44 @@
+# Nginx snippet for pre-built DB snapshots (X-Accel-Redirect).
+# Add inside the server block that serves marketpulse-sj.duckdns.org.
+# Copy the auth rules (auth_basic / allow / deny) from the current config.
+# Verify with: sudo nginx -T
+
+location /internal-backups/ {
+    internal;
+    alias /var/backups/market-pulse-ai/;
+    sendfile on;
+    tcp_nopush on;
+    aio threads;
+}
+
+location = /auth/snapshot/db {
+    auth_basic "Market Pulse Snapshot";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    send_timeout 300s;
+}
+
+location = /auth/snapshot/cue-db {
+    auth_basic "Market Pulse Snapshot";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    send_timeout 300s;
+}
