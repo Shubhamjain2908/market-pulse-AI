@@ -10,6 +10,7 @@ import {
   QUALITY_GARP_ROCE_MIN,
   QUALITY_GARP_ROE_MIN,
 } from '../analysers/quality-garp.js';
+import { normalizeFundamentalForScreen } from '../analysers/signal-provider.js';
 import { config } from '../config/env.js';
 import { loadMomentumConfig } from '../config/loaders.js';
 import {
@@ -19,7 +20,7 @@ import {
   type QualityGarpFundamentalRow,
 } from '../db/queries.js';
 import type { PortfolioAction } from './portfolio-analyser.js';
-import { HARD_CONCENTRATION_PCT } from './portfolio-context.js';
+import { HARD_CONCENTRATION_PCT, isAllocationInstrument } from './portfolio-context.js';
 
 export type PortfolioEntrySource = PaperTradeSignalType | 'quality_garp' | 'unknown';
 
@@ -352,6 +353,75 @@ function applyTechnicalTrimEscalation(
   return escalate(action, 'TRIM', prefix, detail, 0.58);
 }
 
+function latestValuationForStructuralExit(
+  symbol: string,
+  date: string,
+  db: DatabaseType,
+): { pe: number | null; dividendYieldPct: number | null } {
+  const row = db
+    .prepare(
+      `
+      SELECT pe, dividend_yield AS dividendYield
+      FROM fundamentals
+      WHERE symbol = ? AND as_of <= ?
+      ORDER BY as_of DESC
+      LIMIT 1
+    `,
+    )
+    .get(symbol.toUpperCase(), date) as
+    | { pe: number | null; dividendYield: number | null }
+    | undefined;
+  const dividendYieldPct =
+    row?.dividendYield != null
+      ? normalizeFundamentalForScreen('dividend_yield', row.dividendYield)
+      : null;
+  return { pe: row?.pe ?? null, dividendYieldPct };
+}
+
+/**
+ * Structural EXIT (equity only): underwater breakdown below 200DMA with
+ * falling trend / deep drawdown and confirmed underperformance. Deep-value
+ * and capitulation floors block the exit. Profitable breakdowns stay TRIM.
+ */
+function applyStructuralExitGuardrail(
+  action: PortfolioAction,
+  signals: Record<string, number>,
+  ctx: StrategyGuardrailCtx,
+): PortfolioAction {
+  if (isAllocationInstrument(ctx.symbol)) return action;
+  if (ctx.pnlPct == null || ctx.pnlPct >= 0) return action;
+
+  const close = signals.close;
+  const pctAbove = signals.pct_above_sma200;
+  const sma200 = signals.sma_200;
+  const belowSma200 =
+    pctAbove != null ? pctAbove < 0 : close != null && sma200 != null && close < sma200;
+  if (!belowSma200) return action;
+
+  const slope = signals.sma200_slope_30d_pct;
+  const fromHigh = signals.pct_from_52w_high;
+  const breakdown = (slope != null && slope < -0.5) || (fromHigh != null && fromHigh <= -30);
+  if (!breakdown) return action;
+
+  const rs = signals.mom_relative_strength_ba;
+  const sma50 = signals.sma_50;
+  const underperforms = rs != null ? rs < -0.1 : close != null && sma50 != null && close < sma50;
+  if (!underperforms) return action;
+
+  const rsi = signals.rsi_14;
+  if (rsi != null && rsi <= 30) return action;
+
+  const { pe, dividendYieldPct } = latestValuationForStructuralExit(ctx.symbol, ctx.date, ctx.db);
+  const deepValue =
+    pe != null && pe > 0 && pe < 12 && dividendYieldPct != null && dividendYieldPct >= 4;
+  if (deepValue) return action;
+
+  const prefix = 'GUARDRAIL_OVERRIDE[strategy=structural_exit]';
+  const detail =
+    '[Structural EXIT: below 200DMA with falling trend or deep drawdown, underperforming while at a loss — EXIT.]';
+  return escalate(action, 'EXIT', prefix, detail, 0.7);
+}
+
 function applyConcentrationGuardrails(
   action: PortfolioAction,
   weightPct: number | null | undefined,
@@ -471,7 +541,7 @@ function applyCatalystPortfolioGuardrails(
   return escalate(action, next, prefix, detail, next === 'EXIT' ? 0.62 : 0.55);
 }
 
-/** Applies momentum → quality-GARP → catalyst → technical TRIM → concentration guardrails. */
+/** Applies momentum → quality-GARP → catalyst → technical TRIM → concentration → structural EXIT guardrails. */
 export function applyStrategyPortfolioGuardrails(
   action: PortfolioAction,
   signals: Record<string, number>,
@@ -482,5 +552,6 @@ export function applyStrategyPortfolioGuardrails(
   out = applyCatalystPortfolioGuardrails(out, ctx);
   out = applyTechnicalTrimEscalation(out, signals, ctx.pnlPct);
   out = applyConcentrationGuardrails(out, ctx.weightPct);
+  out = applyStructuralExitGuardrail(out, signals, ctx);
   return out;
 }

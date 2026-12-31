@@ -91,6 +91,59 @@ export function getLatestHoldings(db: DatabaseType = getDb()): PortfolioHoldingR
     .all() as PortfolioHoldingRow[];
 }
 
+/**
+ * Fill `last_price` / `pnl` / `pnl_pct` on the latest holdings snapshot rows
+ * where the broker gave no price (Groww/INDmoney), using the latest quote close
+ * on or before `date`. Run after quote ingest so analysis sees P&L.
+ */
+export function repriceUnpricedHoldingsFromQuotes(
+  date: string,
+  db: DatabaseType = getDb(),
+): number {
+  const rows = db
+    .prepare(
+      `
+      SELECT symbol, as_of AS asOf, qty, avg_price AS avgPrice
+      FROM portfolio_holdings
+      WHERE last_price IS NULL
+        AND as_of = (SELECT MAX(as_of) FROM portfolio_holdings)
+    `,
+    )
+    .all() as Array<{ symbol: string; asOf: string; qty: number; avgPrice: number }>;
+  if (rows.length === 0) return 0;
+
+  const quoteStmt = db.prepare(
+    `SELECT close FROM quotes WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT 1`,
+  );
+  const updateStmt = db.prepare(`
+    UPDATE portfolio_holdings
+    SET last_price = @lastPrice, pnl = @pnl, pnl_pct = @pnlPct
+    WHERE symbol = @symbol AND as_of = @asOf
+  `);
+
+  const tx = db.transaction((batch: typeof rows) => {
+    let updated = 0;
+    for (const r of batch) {
+      const symbol = r.symbol.trim();
+      if (!symbol) continue;
+      const q = quoteStmt.get(symbol, date) as { close?: number } | undefined;
+      const lastPrice = typeof q?.close === 'number' && Number.isFinite(q.close) ? q.close : null;
+      if (lastPrice == null) continue;
+      const hasCost = r.avgPrice > 0;
+      updateStmt.run({
+        symbol: r.symbol,
+        asOf: r.asOf,
+        lastPrice,
+        pnl: hasCost ? (lastPrice - r.avgPrice) * r.qty : null,
+        pnlPct: hasCost ? (lastPrice / r.avgPrice - 1) * 100 : null,
+      });
+      updated++;
+    }
+    return updated;
+  });
+  return tx(rows);
+}
+
 /** Mark-to-market INR for one holding row (Kite LTP when present). */
 export function holdingMarketValueInr(h: PortfolioHoldingRow): number {
   return h.qty * (h.lastPrice ?? h.avgPrice);

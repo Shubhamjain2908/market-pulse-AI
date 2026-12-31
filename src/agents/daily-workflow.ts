@@ -9,7 +9,7 @@
 import type { WarningEntry } from '../briefing/template.js';
 import { config } from '../config/env.js';
 import { getMomentumUniverseSymbols } from '../config/loaders.js';
-import { getDb } from '../db/index.js';
+import { getDb, repriceUnpricedHoldingsFromQuotes } from '../db/index.js';
 import { recordPipelineStage } from '../db/pipeline-queries.js';
 import { enrichSentiment } from '../enrichers/sentiment/enricher.js';
 import { isoDateIst } from '../ingestors/base/dates.js';
@@ -241,6 +241,11 @@ export async function runDailyWorkflow(
         category: 'Ingest',
         message: `${f.ingestor} could not fetch ${f.capability}: ${f.reason}`,
       });
+    }
+
+    const repriced = repriceUnpricedHoldingsFromQuotes(date, db);
+    if (repriced > 0) {
+      log.info({ repriced }, 'repriced unpriced portfolio holdings from quotes');
     }
 
     // The daily delivery file is published after the session closes. The 06:20

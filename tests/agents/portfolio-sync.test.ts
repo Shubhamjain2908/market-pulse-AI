@@ -301,6 +301,26 @@ describe('portfolio-sync token source precedence', () => {
       expect(rows[0]?.source).toBe('groww+indmoney');
     });
 
+    it('drops blank and whitespace broker symbols before persisting', async () => {
+      const date = '2026-04-30';
+      const prevSources = config.PORTFOLIO_SOURCES;
+      config.PORTFOLIO_SOURCES = 'indmoney';
+      brokerMocks.indmoneyGetHoldings.mockResolvedValue([
+        { security_id: '', symbol: '', isin: 'INF204K01562', total_qty: 58, avg_price: 0 },
+        { security_id: 'X', symbol: '   ', total_qty: 2, avg_price: 10 },
+        { security_id: 'Y', symbol: 'tcs', total_qty: 3, avg_price: 100 },
+      ]);
+
+      try {
+        await runPortfolioSync({ date });
+      } finally {
+        config.PORTFOLIO_SOURCES = prevSources;
+      }
+
+      const rows = getLatestHoldings(db);
+      expect(rows.map((r) => r.symbol)).toEqual(['TCS']);
+    });
+
     it('throws and keeps the prior snapshot when all sources fail', async () => {
       const date = '2026-04-30';
       upsertHoldings([priorRow({ symbol: 'OLD', source: 'kite' })], db);
