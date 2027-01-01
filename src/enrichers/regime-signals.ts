@@ -111,6 +111,51 @@ function prevTradingDate(db: DatabaseType, symbol: string, date: string): string
 }
 
 /**
+ * Breadth % of equity symbols above SMA200 from the latest signal date on or before `date`.
+ * Uses the latest completed signals so the 06:20 Decision Run works before today's signals exist.
+ */
+export function computeBreadthPctAboveSma200(
+  db: DatabaseType,
+  date: string,
+): { pct: number | null; signalDate: string | null } {
+  const excluded = [...EXCLUDED_FROM_BREADTH];
+  const placeholders = excluded.map(() => '?').join(',');
+  const row = db
+    .prepare(
+      `
+      SELECT
+        s_close.date AS signalDate,
+        SUM(CASE WHEN s_close.value > s_sma.value THEN 1 ELSE 0 END) AS aboveCnt,
+        COUNT(*) AS totalCnt
+      FROM signals AS s_close
+      INNER JOIN signals AS s_sma
+        ON s_close.symbol = s_sma.symbol AND s_close.date = s_sma.date
+      WHERE s_close.name = 'close'
+        AND s_sma.name = 'sma_200'
+        AND s_close.symbol NOT IN (${placeholders})
+        AND s_close.date = (
+          SELECT MAX(s2.date) FROM signals s2
+          INNER JOIN signals s3
+            ON s2.symbol = s3.symbol AND s2.date = s3.date
+          WHERE s2.name = 'close'
+            AND s3.name = 'sma_200'
+            AND s2.date <= ?
+            AND s2.symbol NOT IN (${placeholders})
+        )
+    `,
+    )
+    .get(...excluded, date, ...excluded) as
+    | { signalDate: string | null; aboveCnt: number | null; totalCnt: number | null }
+    | undefined;
+
+  if (!row || row.signalDate == null || row.totalCnt == null || row.totalCnt <= 0) {
+    return { pct: null, signalDate: row?.signalDate ?? null };
+  }
+  if (row.aboveCnt == null) return { pct: null, signalDate: row.signalDate };
+  return { pct: (row.aboveCnt / row.totalCnt) * 100, signalDate: row.signalDate };
+}
+
+/**
  * Latest INDIA_VIX close on or before `date` (ascending quote rows).
  * Carries forward the prior session when today's EOD bar is not ingested yet.
  */
@@ -264,33 +309,15 @@ export function computeRegimeSignals(db: DatabaseType, date: string): RegimeSign
     adRatio = advances / Math.max(declines, 1);
   }
 
-  const breadthRow = db
-    .prepare(
-      `
-      SELECT
-        SUM(CASE WHEN s_close.value > s_sma.value THEN 1 ELSE 0 END) AS above_cnt,
-        COUNT(*) AS total_cnt
-      FROM signals AS s_close
-      INNER JOIN signals AS s_sma
-        ON s_close.symbol = s_sma.symbol AND s_close.date = s_sma.date
-      WHERE s_close.date = ?
-        AND s_close.name = 'close'
-        AND s_sma.name = 'sma_200'
-    `,
-    )
-    .get(date) as { above_cnt: number | null; total_cnt: number | null } | undefined;
-
-  let pctAboveSma200: number | null = null;
-  if (
-    breadthRow &&
-    breadthRow.total_cnt != null &&
-    breadthRow.total_cnt > 0 &&
-    breadthRow.above_cnt != null
-  ) {
-    pctAboveSma200 = (breadthRow.above_cnt / breadthRow.total_cnt) * 100;
-  } else {
+  const breadth = computeBreadthPctAboveSma200(db, date);
+  const pctAboveSma200 = breadth.pct;
+  if (pctAboveSma200 == null) {
     warnings.push(
       'Breadth % above SMA200: no close/sma_200 signal pairs for date — run enrich first; metric unavailable',
+    );
+  } else if (breadth.signalDate != null && breadth.signalDate !== date) {
+    warnings.push(
+      `Breadth % above SMA200: no signals for ${date}; using signals from ${breadth.signalDate}`,
     );
   }
 
